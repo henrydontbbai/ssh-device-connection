@@ -1,0 +1,21 @@
+# Real SSH credentials and migration bundles must never enter the repository.
+ssh-device-migration.zip
+*.zip
+
+# SSH configuration and credential material.
+.ssh/
+authorized_keys
+known_hosts
+known_hosts.*
+id_*
+*.pem
+*.key
+*.ppk
+*.p12
+*.pfx
+*.pub
+
+# Local editor and operating-system files.
+.DS_Store
+.idea/
+.vscode/

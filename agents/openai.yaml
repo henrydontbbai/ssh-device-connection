@@ -1,0 +1,6 @@
+interface:
+  display_name: "SSH Device Connection"
+  short_description: "跨平台复用、迁移和验证 SSH 设备连接环境"
+  default_prompt: "使用 $ssh-device-connection 导入、合并或导出 SSH 设备连接迁移包，并验证所有设备连接。"
+policy:
+  allow_implicit_invocation: true
