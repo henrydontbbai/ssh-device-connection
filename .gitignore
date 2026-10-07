@@ -15,6 +15,11 @@ id_*
 *.pfx
 *.pub
 
+# Local backups and generated artifacts.
+*.wb-bak-*
+*.bak-*
+manifest*.json
+
 # Local editor and operating-system files.
 .DS_Store
 .idea/

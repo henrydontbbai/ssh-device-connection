@@ -1,35 +1,52 @@
 # SSH Device Connection
 
-一个面向 Codex Agent 的跨平台 SSH 设备连接与迁移 Skill。
+一个**跨 agent 平台通用**的 SSH 设备连接与迁移技能（Skill）。
+覆盖 codex / opencode / Claude Code / WorkBuddy / DeepSeek Harness 五个 agent 平台。
+
+结构为「**单源核心 + 平台薄适配层**」：同一份 `SKILL.md` 核心区在各平台逐字一致，平台差异全部下沉到 `references/` 适配文件与 `agents/openai.yaml`。
 
 ## 目标
 
-让一台已经配置好的 Agent 可以把自己的 SSH 工作环境迁移到另一台 macOS 或 Windows 设备。新设备安装 Skill 并导入迁移包后，可以继续复用原有设备别名、连接配置、私钥和主机信任记录，不需要逐台重新配置。
+让一台已经配置好的 Agent 把自己的 SSH 工作环境迁移到另一台 macOS / Windows 设备。新设备安装技能并导入迁移包后，可继续复用原有设备别名、连接配置、私钥与主机信任记录，不需要逐台重新配置。
 
-## 迁移包
+## 它做什么
 
-默认文件名：
+- 识别用户指定的 SSH 设备，复用当前系统用户已有的 SSH 配置与凭据；
+- 在 macOS / Windows / Linux 之间导出、导入、合并 SSH 连接环境（`export` / `import` / `merge`）；
+- 新增单台设备（`add_device`），装公钥免密并验证；
+- 配置当前设备作为 SSH 目标（`configure_as_target`）；
+- 验证连接与远程读写能力（`verify` / `connect`）。
 
-```text
-ssh-device-migration.zip
-```
+## 它不做什么
 
-迁移包由 Agent 根据当前 SSH 配置的实际依赖生成，可能包含私钥。项目不保存真实迁移包、私钥、`known_hosts` 或 `authorized_keys`。
+- 不维护独立的设备清单 / inventory（SSH `Host` 别名即设备标识）；
+- 不替用户判断普通远程操作是否安全，不拦截用户明确要求的普通读写；
+- 不自动扫描网络，也不静默修改其他设备。
 
-## 项目边界
+## 安全边界
 
-- 使用系统标准 SSH 配置，不维护独立设备清单；
-- 不依赖 Python、PyYAML 或自定义 backend；
-- 支持导出、导入、合并和连接验证；
-- 支持当前设备作为 SSH 目标；
-- 不替用户判断普通远程读写操作是否安全；
-- 不把真实凭据提交到仓库。
+- 迁移包默认文件名为 `ssh-device-migration.zip`，**可能包含私钥**（现状保持）；
+- 迁移包**必须**由用户自行通过安全渠道传输，**不得**提交到代码仓库、发布包或聊天文本；
+- 迁移包清单只列**文件名与指纹**，**绝不**含私钥内容；
+- 密码仅存于内存 / 会话，禁止落盘（见 RULE-09）。
 
-## Skill 文件
+## 目录与文件
 
-- [`SKILL.md`](./SKILL.md)：运行时行为规范。
-- [`agents/openai.yaml`](./agents/openai.yaml)：Skill 的界面元数据。
+- `SKILL.md`：运行时行为规范（■核心：契约 + 流程 + 规则 + 排错）。
+- `README.md`：本文件（人读入口）。
+- `references/contract.md`：调用契约 SSOT（触发 / 输入 / 输出 / 错误码）。
+- `references/troubleshooting.md`：症状索引 + TRAP 详情。
+- `references/install-paths.md`：五平台安装路径映射（适配层）。
+- `references/invocation-per-platform.md`：逐平台触发方式（适配层）。
+- `references/execution-boundaries.md`：逐平台沙箱 / 审批 / 超时边界（适配层）。
+- `scripts/verify-consistency.py`：跨平台一致性自查（漂移检测，Python 3 标准库）。
+- `agents/openai.yaml`：Codex 专属适配层（其余平台忽略）。
+- `.gitignore`：忽略迁移包与凭据落盘产物。
 
-## 当前状态
+## 去哪看
 
-项目初始化于 2026-09-05，下一步是进行本地 Skill 校验、补充真实迁移场景测试，然后提交到 Gitee。
+- 调用契约（触发 / 输入 / 输出 / 错误码）→ `SKILL.md §0` 或 `references/contract.md`。
+- 平台差异与适配 → `SKILL.md §4` 与 `references/` 下的适配文件。
+- 排错 → `SKILL.md §6` 或 `references/troubleshooting.md`。
+
+> 本 README 不含「当前状态 / 下一步」类会腐烂的叙述；版本与变更记录见 `SKILL.md §7.4`（单一事实源）。
