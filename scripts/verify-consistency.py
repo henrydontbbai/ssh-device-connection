@@ -2,8 +2,9 @@
 # -*- coding: utf-8 -*-
 """跨平台技能一致性自查（漂移检测）。
 
-仅使用 Python 3 标准库。检查项：
-  1. 各已安装平台 SKILL.md 的 frontmatter 只含规范白名单键
+仅使用 Python 3 标准库。检查项（对**真全量副本**位点执行；magpie 路由壳
+位点记 SKIP 并改查「指路目标可穿透」，见下方「平台口径」）：
+  1. 各真全量副本位点 SKILL.md 的 frontmatter 只含规范白名单键
      （name/description/description_zh/description_en/license/compatibility/metadata）；
      且不得含任何 Claude-Code-only 字段（argument-hint / when_to_use / paths /
      allowed-tools 等，黑名单，见 check 1）——黑名单保持判红。
@@ -12,7 +13,7 @@
   4. §0 契约块可被「## 0.」→「## 1.」独立截出，含四个固定子标题，且不含散文
   5. action 7 值闭集与错误码闭集在 §0 与 references/contract.md 中逐字一致
   6. 错误码命名符合 E_<DOMAIN>_<CONDITION>，DOMAIN ∈ {ARG,CONN,AUTH,VERIFY,PLATFORM}
-  7. 核心区（LOCK）文件在可用平台位点间 md5 一致
+  7. 核心区（LOCK）文件在真全量副本位点间 md5 一致（路由壳不参与内容比对）
   8. 锚点闭集：被引用的 TRAP-0N / RULE-0N / §编号 都有定义
   9. §3 标准流程每个编号步骤行恰好一个作用域标签
   10. 凭据守卫：已安装平台位点下全部文件（含 references/ scripts/ agents/ .gitignore）
@@ -32,7 +33,14 @@
     （绝不静默回退）；
   - 未安装（目录 / SKILL.md 缺失）的平台位点记 **SKIP**（不算失败、不中断、
     不抛栈），依赖该位点的检查项同样降级为 SKIP；
-  - master（主版）优先取 magpie library 单源目录，其次取任一可用平台位点。
+  - **路由壳识别**：magpie 平台端点的 7 行路由壳（frontmatter 含
+    `disable-model-invocation: true`、正文为指向真实 SKILL.md 的一句指路语；
+    形态见 SKILL.md §4.0）**不是真全量副本**——frontmatter 白名单 / 核心区
+    md5 一致等「真全量」检查对壳记 **SKIP**（附原因），不判 FAIL；但壳必须
+    指路到**存在且可穿透**的真实 SKILL.md（目标缺失 / 不可读 / 仍为壳 ⇒
+    FAIL）。真全量副本的既有检查一项不削弱。
+  - master（主版）优先取 magpie library 单源目录，其次取任一**真全量**平台
+    位点（路由壳不作主版）。
 
 用法：python3 verify-consistency.py
 环境变量：MAGPIE_LIBRARY_JSON —— 覆盖 magpie library.json 的读取路径
@@ -170,8 +178,17 @@ def load_platform_dirs():
         print("WARNING: 未找到 / 无法解析 library.json：%s（%s）；"
               "回退到内置硬编码平台清单" % (MAGPIE_LIBRARY_JSON, exc))
         return list(FALLBACK_PLATFORM_DIRS), []
+    skills = data.get("skills")
+    if skills is None:
+        if "skills" in data:
+            print("WARNING: %s 中 skills 为 null（装了 magpie 但未挂载任何技能），"
+                  "按 0 个挂载技能处理；回退到内置硬编码平台清单" % MAGPIE_LIBRARY_JSON)
+        else:
+            print("WARNING: %s 中缺少 skills 字段，按 0 个挂载技能处理；"
+                  "回退到内置硬编码平台清单" % MAGPIE_LIBRARY_JSON)
+        return list(FALLBACK_PLATFORM_DIRS), []
     agents = []
-    for sk in data.get("skills", []):
+    for sk in skills:
         if sk.get("name") == "ssh-device-connection":
             agents = sk.get("agents", [])
             break
@@ -251,6 +268,46 @@ def load_frontmatter(text):
         data[key] = strip_quotes(val)
         i += 1
     return data
+
+
+def detect_routing_shell(text):
+    """判定该 SKILL.md 是否为 magpie 路由壳；是则返回指路目标路径，否则 None。
+
+    判定依据（实测壳形态，见 SKILL.md §4.0，三条**同时**满足才判壳）：
+      1. frontmatter 含 disable-model-invocation: true（magpie 挂载器标记键）；
+      2. 正文（frontmatter 结束后）非空行 <= 3（真全量副本为数百行）；
+      3. 正文含一个指向 SKILL.md 的路径（指路语）。
+    真全量副本不会误判：无该标记键，且正文远超 3 行。判不出壳的位点按
+    真全量副本走全部检查（宁可误红，不可漏检）。
+    """
+    if not text:
+        return None
+    try:
+        fm = load_frontmatter(text)
+    except Exception:
+        return None
+    if str(fm.get("disable-model-invocation", "")).strip().lower() != "true":
+        return None
+    lines = text.splitlines()
+    end = None
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            end = i
+            break
+    if end is None:
+        return None
+    body = [ln for ln in lines[end + 1:] if ln.strip()]
+    if not body or len(body) > 3:
+        return None
+    body_text = "\n".join(body)
+    # 指路目标提取：取全部 SKILL.md 形态的令牌，优先「像路径」的（含分隔符 /
+    # 盘符），取最后一个——指路语通常先提"its SKILL.md"再给真实路径，裸令牌
+    # 不是目标。不做「存在即优先」（避免目标缺失时误命中 cwd 下同名文件）。
+    cands = [m.group(0).strip("`'\"") for m in re.finditer(r"\S*SKILL\.md", body_text)]
+    if not cands:
+        return None
+    pathlike = [c for c in cands if re.search(r"[\\/:]", c)]
+    return os.path.expanduser(pathlike[-1] if pathlike else cands[-1])
 
 
 def extract_contract_block(text):
@@ -560,11 +617,29 @@ def main():
         else:
             skip("SKILL.md 缺失: %s（未安装，跳过该位点的检查）" % name)
 
-    # master（主版）选择：优先 magpie library 单源；其次取任一可用平台位点
+    # --- 0b. 路由壳识别：区分「真全量副本」与 magpie 7 行路由壳 ---
+    # 壳不是真全量副本：frontmatter 白名单 / 核心区 md5 等「真全量」检查对壳
+    # 记 SKIP（附原因），不判 FAIL；但壳必须指路到存在且可穿透的真实 SKILL.md
+    # （检查 3b，FAIL 判红）。真全量副本的既有检查一项不削弱。
+    shell_targets = {}
+    for name, p in available.items():
+        text = read(p)
+        if text is None:
+            skip("SKILL.md 可读: %s" % name)
+            continue
+        target = detect_routing_shell(text)
+        if target is not None:
+            shell_targets[name] = target
+            print("      note: %s 位点为路由壳（真实内容在 library 单源，指路 -> %s）"
+                  % (name, target))
+
+    # master（主版）选择：优先 magpie library 单源；其次取任一真全量位点
+    # （路由壳不作主版——壳不是真实内容；无真全量位点时主版检查记 SKIP）
+    full_sites = {n: p for n, p in available.items() if n not in shell_targets}
     if os.path.isfile(os.path.join(MAGPIE_LIBRARY_SKILL, "SKILL.md")):
         master_dir, master_name = MAGPIE_LIBRARY_SKILL, "magpie-library"
-    elif available:
-        master_name = sorted(available)[0]
+    elif full_sites:
+        master_name = sorted(full_sites)[0]
         master_dir = dict(platform_dirs)[master_name]
     else:
         master_dir, master_name = None, None
@@ -593,8 +668,16 @@ def main():
         except Exception as exc:  # noqa: BLE001
             check(False, "frontmatter 可解析: %s" % name, str(exc))
 
-    # --- 1. frontmatter 规范子集 ---
+    # --- 1. frontmatter 规范子集（仅真全量副本；路由壳记 SKIP） ---
     for name, fm in fm_map.items():
+        if name in shell_targets:
+            skip("frontmatter 仅规范子集键: %s（路由壳）" % name,
+                 "该位点为 magpie 路由壳，真实内容在 library 单源；壳 frontmatter 由挂载器生成，不适用白名单检查")
+            skip("无 Claude-Code-only 字段: %s（路由壳）" % name,
+                 "同上：壳的 disable-model-invocation 为挂载器标记键，非技能 frontmatter 缺陷")
+            skip("metadata 为映射: %s（路由壳）" % name,
+                 "同上：壳不含 metadata，真实 metadata 在 library 单源")
+            continue
         keys = set(fm.keys())
         check(keys <= ALLOWED_FM_KEYS, "frontmatter 仅规范子集键: %s" % name,
               "keys=%s" % sorted(keys))
@@ -625,6 +708,29 @@ def main():
     for name, fm in fm_map.items():
         desc = fm.get("description", "")
         check(len(desc) <= 500, "description <= 500 字符: %s" % name, "len=%d" % len(desc))
+
+    # --- 3b. 路由壳指路目标存在且可穿透（壳位点唯一的强检查，不降级） ---
+    # 壳本身只做指路，但指路必须有效：目标缺失 / 不可读 / 仍为壳 / 指错技能
+    # 均判 FAIL（这是壳位点上不削弱、反而新增的红线）。
+    for name in sorted(shell_targets):
+        target = shell_targets[name]
+        ttext = read(target)
+        if ttext is None:
+            check(False, "路由壳指路目标存在且可穿透: %s" % name,
+                  "-> %s（目标缺失 / 不可读）" % target)
+            continue
+        if detect_routing_shell(ttext) is not None:
+            check(False, "路由壳指路目标存在且可穿透: %s" % name,
+                  "-> %s（目标仍是路由壳，未指到真实内容）" % target)
+            continue
+        try:
+            tname = load_frontmatter(ttext).get("name", "")
+        except Exception:
+            tname = ""
+        detail = "-> %s" % target
+        if tname != "ssh-device-connection":
+            detail += "（目标 name=%r 与本技能不符）" % tname
+        check(tname == "ssh-device-connection", "路由壳指路目标存在且可穿透: %s" % name, detail)
 
     # --- 4. §0 契约块 ---
     block = None
@@ -670,8 +776,11 @@ def main():
     if master_text is None or not contract_text:
         skip("错误码命名域闭集检查（需主版与 contract.md）")
     else:
-        # 只取「含 >=2 个下划线」的形如 E_DOMAIN_CONDITION 的令牌；裸域令牌 E_ARG 等不计入
-        tokens = set(re.findall(r"E_[A-Z_]+", master_text)) | set(re.findall(r"E_[A-Z_]+", contract_text))
+        # 只取「含 >=2 个下划线」的形如 E_DOMAIN_CONDITION 的令牌；裸域令牌 E_ARG 等不计入。
+        # \b 前置：避免从环境变量名（如 MAGPIE_LIBRARY_JSON）中截出 E_LIBRARY_JSON
+        # 这类伪错误码（修前误报面，反向验证时暴露）；真实 E_<DOMAIN>_<CONDITION>
+        # 令牌仍全部受检，闭集判据不变。
+        tokens = set(re.findall(r"\bE_[A-Z_]+", master_text)) | set(re.findall(r"\bE_[A-Z_]+", contract_text))
         candidates = {t for t in tokens if t.count("_") >= 2}
         bad_domain = [e for e in candidates
                       if not re.fullmatch(r"E_(ARG|CONN|AUTH|VERIFY|PLATFORM)_[A-Z_]+", e)]
@@ -679,23 +788,33 @@ def main():
         check(candidates == ERROR_SET, "全文错误码令牌 = 18 值闭集",
               "missing=%s extra=%s" % (sorted(ERROR_SET - candidates), sorted(candidates - ERROR_SET)))
 
-    # --- 7. 核心区 md5 一致（仅比对存在文件的位点；缺失记 SKIP） ---
+    # --- 7. 核心区 md5 一致（仅比对真全量副本位点；路由壳不参与） ---
+    # 壳由挂载器生成、允许内嵌平台路径（SKILL.md 必然互不相同），不参与内容
+    # 比对；壳自身的健康由检查 3b（指路目标可穿透）覆盖。真全量副本之间的
+    # 判据不变：存在即须逐字节一致，任一不一致仍判 FAIL。
     for rel in LOCK_FILES:
         digests = {}
         absent = []
+        shells = []
         for name, d in platform_dirs:
+            if name in shell_targets:
+                shells.append(name)
+                continue
             dg = md5(os.path.join(d, rel))
             if dg is None:
                 absent.append(name)
             else:
                 digests[name] = dg
+        if shells:
+            skip("md5 比对参与: %s（%s 为路由壳，真实内容在 library 单源，不参与内容比对）"
+                 % (rel, ", ".join(sorted(shells))))
         if absent:
             skip("md5 比对参与: %s（%s 缺失）" % (rel, ", ".join(absent)))
         if not digests:
-            skip("核心区文件存在（至少一个位点）: %s" % rel)
+            skip("核心区文件存在（至少一个真全量位点）: %s" % rel)
             continue
         uniq = set(digests.values())
-        check(len(uniq) == 1, "核心区 md5 一致（可用位点）: %s" % rel, "digests=%s" % digests)
+        check(len(uniq) == 1, "核心区 md5 一致（真全量位点）: %s" % rel, "digests=%s" % digests)
 
     # --- 8. 锚点闭集 ---
     if master_text is None or master_dir is None:

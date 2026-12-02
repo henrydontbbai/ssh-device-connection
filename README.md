@@ -24,6 +24,28 @@
 - 不替用户判断普通远程操作是否安全，不拦截用户明确要求的普通读写；
 - 不自动扫描网络，也不静默修改其他设备。
 
+## 支持的平台
+
+平台覆盖为**动态口径**：以本机 magpie `~/.config/magpie/library.json` 中 `skills[ssh-device-connection].agents` 的实际清单为准，本节**不写死数字**（口径与 `SKILL.md §4.1` 一致；最近一次实测快照见文首引言）。能力差异记录仅覆盖已实测适配的平台（codex / opencode / Claude Code / WorkBuddy / DeepSeek Harness，能力矩阵见 `SKILL.md §4.1`）；其余已挂载 agent 复用同一 library 单源，暂无独立能力差异记录。
+
+## 依赖
+
+与 `SKILL.md` frontmatter `compatibility` 逐项对应：
+
+- **OpenSSH 客户端**（`ssh` / `sftp` / `ssh-keygen`）：连接、传输与密钥操作；
+- **shell 执行能力**：本地 / 远程命令执行；无执行能力的平台进入只读降级模式（`SKILL.md §4.2`）；
+- **用户级 SSH 目录读写**（`~/.ssh` / `%USERPROFILE%\.ssh`）；
+- **paramiko（可选 fallback）**：密码认证路径在无 `sshpass` / `plink` 时使用，仅限隔离 venv。
+
+工具脚本额外依赖：`scripts/verify-consistency.py` 需 Python 3（纯标准库）；`scripts/validate_migration_package.sh` 需 POSIX `sh` 与 `unzip` / `zipinfo` / `ssh`。
+
+## 安装
+
+最短路径见 `references/install-paths.md`（逐平台发现目录、magpie 单源 / skill-router / 路由壳拓扑、手工安装说明）。要点：
+
+- **magpie 机器**：平台端点是 **7 行路由壳 ≠ 真实内容**——**不要**把全文手工复制去覆盖平台端点的路由壳；更新技能 = 更新 library 单源（或经发布管线从仓库分发）。
+- **无 magpie 的机器**：把 `ssh-device-connection/` 整目录复制到该平台的发现目录即可（见 `references/install-paths.md`），核心区不修改任何字节；此时形成平台副本，跨机一致性靠 `scripts/verify-consistency.py` 自查。
+
 ## 安全边界
 
 - 迁移包默认文件名为 `ssh-device-migration.zip`，**可能包含私钥**（现状保持）；
@@ -44,8 +66,9 @@
 - `scripts/validate_migration_package.sh`：迁移包完整性校验（校验 `ssh-device-migration.zip` 的非秘密结构；POSIX `sh`）。
 - `agents/openai.yaml`：Codex 专属适配层（其余平台忽略）。
 - `.gitignore`：忽略迁移包与凭据落盘产物。
+- `LICENSE`：MIT 许可证全文。
 
-> **安装方式**：本机不采用「把整个目录复制到各平台」的方式——各平台位点由 magpie 以「library 单源 + 路由壳」挂载（见 `references/install-paths.md`）。**不要**手工复制全文去覆盖平台端点的路由壳。
+> 安装方式见上「安装」一节（**路由壳 ≠ 真实内容**）。
 
 ## 去哪看
 

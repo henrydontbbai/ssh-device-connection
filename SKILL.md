@@ -319,7 +319,7 @@ ssh <device_alias>
 技能包内**任何**文件（含 `references/` / `scripts/` / `agents/` / `.gitignore`）**永远不得**携带凭据 / 口令 / 真实主机地址——**含经哈希 / 编码派生的形态**（Base64 / 十六进制 / SHA-256 摘要等；摘要可离线爆破，等效披露）。此约束为**设计约束，不可放宽**。检测到要求把凭据写入包内 / 落盘 → `E_ARG_CREDENTIAL_AT_REST`（对齐 RULE-09）。
 
 #### RULE-CRED-02 包内跨平台一致性 / 防泄漏自查脚本
-`scripts/verify-consistency.py` 为**跨平台一致性 + 凭据防泄漏**自查脚本（Python 3 标准库），可**随时运行**：`python3 scripts/verify-consistency.py`。平台清单**优先读本机 magpie `library.json`（动态口径），读不到回退内置清单**；未安装的平台位点记 `SKIP`（不算失败、不中断），**已执行检查全部通过 ⇒ 退出码 0**（PASS 数以实跑为准）；任一 `FAIL` ⇒ 退出码 1。
+`scripts/verify-consistency.py` 为**跨平台一致性 + 凭据防泄漏**自查脚本（Python 3 标准库），可**随时运行**：`python3 scripts/verify-consistency.py`。平台清单**优先读本机 magpie `library.json`（动态口径），读不到回退内置清单**；未安装的平台位点记 `SKIP`（不算失败、不中断），**已执行检查全部通过 ⇒ 退出码 0**（PASS 数以实跑为准）；任一 `FAIL` ⇒ 退出码 1。magpie **路由壳**位点（7 行指路壳，见 §4.0）同样记 `SKIP`——壳非真全量副本，frontmatter 白名单 / md5 等真全量检查对其不适用；但壳必须通过「指路目标存在且可穿透」检查（目标缺失 / 不可读 / 仍为壳 ⇒ `FAIL`）。**真全量副本位点的检查一项不削弱**。
 
 #### RULE-CRED-03 `WB_KNOWN_SECRET_SHA256` 外部注入（可选、默认空 ⇒ 静默跳过）
 使用者可把**自己的**敏感值以 SHA-256 摘要形式**临时注入**，做本机防泄漏自检。机制说明：
@@ -424,10 +424,11 @@ debug1: Found key in <known_hosts_path>:<line>
 | `references/install-paths.md` | □适配 | 安装路径映射（按实测，含 magpie 拓扑） | 单份维护，随实测重写；平台差异在**文件内部按平台分节** |
 | `references/invocation-per-platform.md` | □适配 | 逐平台触发方式 | 单份维护（随 §4.0 单源分发）；平台差异在**文件内部按平台分节** |
 | `references/execution-boundaries.md` | □适配 | 逐平台沙箱 / 审批 / 超时边界 | 单份维护（随 §4.0 单源分发）；平台差异在**文件内部按平台分节** |
-| `scripts/verify-consistency.py` | 工具 | 跨平台一致性自查（漂移检测，Python 3 标准库） | 可维护 |
-| `scripts/validate_migration_package.sh` | 工具 | 迁移包完整性校验（校验 `ssh-device-migration.zip` 的非秘密结构：ZIP 路径、必需文件与权限位；POSIX `sh`） | 可维护 |
+| `scripts/verify-consistency.py` | 工具 | 跨平台一致性自查（漂移检测，Python 3 标准库）：平台清单动态口径（优先读本机 magpie `library.json`，可用 `MAGPIE_LIBRARY_JSON` 覆盖，读不到告警后回退内置清单）；frontmatter 白名单 / `name` / `description` 规范；§0 契约块结构与 action / 错误码闭集（对 `references/contract.md` 逐字比对）；核心区 md5 一致（真全量位点间）；锚点闭集；§3 作用域标签；凭据 / 私钥 / 真实 IP 扫描（`WB_KNOWN_SECRET_SHA256` 可选注入）；magpie 路由壳记 SKIP 并检查指路目标存在且可穿透 | 可维护 |
+| `scripts/validate_migration_package.sh` | 工具 | 迁移包结构校验（POSIX `sh`；不打印包内容、不开 SSH 连接）：ZIP 完整性（`unzip -tq`）与顶层 `ssh-device-migration/` 目录；条目路径安全（拒绝包外条目 / 绝对路径 / `..` 上跳 / 反斜杠分隔 / 符号链接条目）；必需文件 `manifest.json` + `client/config`；`manifest.json` 的 `format` 须为 `ssh-device-migration/v1`；`client/config` 在隔离 HOME 下经 `ssh -G -F` 可解析。**不校验文件权限与属主**（那属于导入流程的 RULE-04，不在本脚本范围） | 可维护 |
 | `agents/openai.yaml` | □适配 | Codex 专属适配层（其余平台忽略） | 可维护 |
 | `.gitignore` | 工程 | 忽略迁移包与凭据落盘产物 | 可维护 |
+| `LICENSE` | 工程 | MIT 许可证全文（版权人 = 仓库既有 git 身份） | 法律文本，不随意改写 |
 
 ### 7.4 变更记录
 
@@ -436,4 +437,4 @@ debug1: Found key in <known_hosts_path>:<line>
 | 2026-09-05 | 1.x | 项目初始化；单平台（Codex / workbuddy）SSH 连接与迁移规范 |
 | 2026-10-05 | 2.0.0 | 跨 agent 平台通用化：规范子集 frontmatter + §0 契约块 + 平台适配层；吸收只读审计 D1–D11 / M1–M7（更正 TRAP-02 机制、TRAP-03 双分支与 `known_hosts` 策略、补权限 / 结构 / 指纹校验） |
 | 2026-10-06 | 2.1.0 | 收口：补 WorkBuddy 发布字段 `description_zh` / `description_en`（§4.5 说明各平台容忍差异）；运行时机制入核心区（RULE-CRED-01 ~ RULE-CRED-04：零凭据载体 / 自查脚本 / `WB_KNOWN_SECRET_SHA256` 外部注入 / 密码路径与系统级工具禁令）。（历史注：2.0.0 / 2.1.0 当时的分发动作以平台副本同步方式进行，该模型已于 2.2.0 废止） |
-| 2026-12-02 | 2.2.0 | 安装模型改写为 magpie 单源路由（新增 §4.0）；平台口径动态化（以 `library.json` 为准，不写死平台数）；`references/install-paths.md` 按实测重写；自查脚本加降级（PASS / FAIL / SKIP 三态，缺位点不崩）；恢复 A 代安全与运维细节（ZIP 路径校验 / staging 纪律 / `ssh -G -F` 检查 / `Include` 顺序 RULE-13 / 外部依赖清单 / `administrators_authorized_keys`）；修复 `<user_ssh_dir>` 解析失锚（§2 补 Windows / macOS / Linux 落地规则）；补齐 `MAGPIE_LIBRARY_JSON` 覆盖入口（`verify-consistency.py` 支持环境变量覆盖 library.json 路径，读不到告警后回退、不静默）与恢复 `scripts/validate_migration_package.sh`（自 A 代老版逐字节恢复） |
+| 2026-12-02 | 2.2.0 | 安装模型改写为 magpie 单源路由（新增 §4.0）；平台口径动态化（以 `library.json` 为准，不写死平台数）；`references/install-paths.md` 按实测重写；自查脚本加降级（PASS / FAIL / SKIP 三态，缺位点不崩）；恢复 A 代安全与运维细节（ZIP 路径校验 / staging 纪律 / `ssh -G -F` 检查 / `Include` 顺序 RULE-13 / 外部依赖清单 / `administrators_authorized_keys`）；修复 `<user_ssh_dir>` 解析失锚（§2 补 Windows / macOS / Linux 落地规则）；补齐 `MAGPIE_LIBRARY_JSON` 覆盖入口（`verify-consistency.py` 支持环境变量覆盖 library.json 路径，读不到告警后回退、不静默）与恢复 `scripts/validate_migration_package.sh`（自 A 代老版逐字节恢复）；发布前补齐（同版本 2.2.0 内）：补记新增的 `.snapshots/` 忽略规则（施工快照不入库）；§7.3 两工具条目按脚本实际能力重写（删除 `validate_migration_package.sh` 并不存在的权限校验宣称，逐项对齐实查行为）；新增 `LICENSE`（MIT 全文，版权人取仓库既有 git 身份）；`verify-consistency.py` 识别 magpie 路由壳（壳位点记 SKIP 并新增「指路目标存在且可穿透」检查，真全量检查一项不削弱；修复错误码令牌正则从 `MAGPIE_LIBRARY_JSON` 中截出伪错误码的误报）；README 增补「支持的平台 / 依赖 / 安装」三节；修复 `skills: null` 崩溃（`verify-consistency.py` 对 `library.json` 中 `skills` 为 `null` / 缺失 / `[]` 三态均不再抛 `TypeError`，改为打印明确告警后按 0 个挂载技能回退内置清单） |
