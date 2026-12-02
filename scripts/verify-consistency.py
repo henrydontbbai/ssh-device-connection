@@ -3,7 +3,7 @@
 """跨平台技能一致性自查（漂移检测）。
 
 仅使用 Python 3 标准库。检查项：
-  1. 四平台 SKILL.md 的 frontmatter 只含规范白名单键
+  1. 各已安装平台 SKILL.md 的 frontmatter 只含规范白名单键
      （name/description/description_zh/description_en/license/compatibility/metadata）；
      且不得含任何 Claude-Code-only 字段（argument-hint / when_to_use / paths /
      allowed-tools 等，黑名单，见 check 1）——黑名单保持判红。
@@ -12,10 +12,10 @@
   4. §0 契约块可被「## 0.」→「## 1.」独立截出，含四个固定子标题，且不含散文
   5. action 7 值闭集与错误码闭集在 §0 与 references/contract.md 中逐字一致
   6. 错误码命名符合 E_<DOMAIN>_<CONDITION>，DOMAIN ∈ {ARG,CONN,AUTH,VERIFY,PLATFORM}
-  7. 四平台核心区文件 md5 一致
+  7. 核心区（LOCK）文件在可用平台位点间 md5 一致
   8. 锚点闭集：被引用的 TRAP-0N / RULE-0N / §编号 都有定义
   9. §3 标准流程每个编号步骤行恰好一个作用域标签
-  10. 凭据守卫：四平台目录下全部文件（含 references/ scripts/ agents/ .gitignore）
+  10. 凭据守卫：已安装平台位点下全部文件（含 references/ scripts/ agents/ .gitignore）
       不得命中私钥标记 / **真实形态**明文口令字面量 / 真实 IPv4（保留段除外）。
       占位符 / 脱敏写法（<...>、***、…、${VAR}/$VAR/{{var}}、REDACTED/CHANGEME/…、xxx）
       视为合法文档示例，放行（治误报面）；私钥标记与非保留段 IPv4 仍判红。
@@ -23,26 +23,60 @@
       逗号分隔摘要），默认空 ⇒ 静默跳过；脚本自身不内联任何真实 IP / 口令
       （明文 / Base64 / 摘要一律不内联 —— 摘要可离线爆破，等效披露）。
 
+平台口径（动态）：
+  - 平台清单**优先读本机 magpie `~/.config/magpie/library.json`** 中
+    `skills[ssh-device-connection].agents`，映射到已知用户级技能位点；
+  - 可用环境变量 **MAGPIE_LIBRARY_JSON** 覆盖 library.json 的路径
+    （例：MAGPIE_LIBRARY_JSON=/path/to/library.json python3 verify-consistency.py）；
+  - library.json 不可读 / 无该技能条目时，**先打印明确告警**，再回退到内置硬编码清单
+    （绝不静默回退）；
+  - 未安装（目录 / SKILL.md 缺失）的平台位点记 **SKIP**（不算失败、不中断、
+    不抛栈），依赖该位点的检查项同样降级为 SKIP；
+  - master（主版）优先取 magpie library 单源目录，其次取任一可用平台位点。
+
 用法：python3 verify-consistency.py
-退出码：0 = 全部通过；1 = 有失败项。
+环境变量：MAGPIE_LIBRARY_JSON —— 覆盖 magpie library.json 的读取路径
+  （默认 ~/.config/magpie/library.json）。设置后脚本从该路径读平台清单；
+  读不到 / 非法 JSON / 无 ssh-device-connection 条目时打印明确告警，
+  再回退到内置硬编码平台清单（绝不静默回退）。
+退出码：0 = 已执行检查全部通过；1 = 有失败项（或无任何可检查对象）。
 """
 
 import hashlib
+import json
 import os
 import re
 import sys
 
 HOME = os.path.expanduser("~")
 
-SKILL_ROOT = os.path.join(HOME, ".workbuddy", "skills")  # 主版（唯一事实源）
-PLATFORM_DIRS = [
+# --- 平台口径（动态：优先 magpie library.json，回退硬编码） ---
+# 可用环境变量 MAGPIE_LIBRARY_JSON 覆盖 library.json 的读取路径（未设置用默认路径）
+_DEFAULT_MAGPIE_LIBRARY_JSON = os.path.join(HOME, ".config", "magpie", "library.json")
+MAGPIE_LIBRARY_JSON_ENV = "MAGPIE_LIBRARY_JSON"
+MAGPIE_LIBRARY_JSON = os.environ.get(MAGPIE_LIBRARY_JSON_ENV) or _DEFAULT_MAGPIE_LIBRARY_JSON
+MAGPIE_LIBRARY_SKILL = os.path.join(HOME, ".config", "magpie", "library",
+                                    "skills", "ssh-device-connection")
+
+# 已知 agent 名 -> 用户级技能目录（位点映射依据；未列出的 agent 暂无已知映射）
+AGENT_DIR_MAP = {
+    "claude": os.path.join(HOME, ".claude", "skills"),
+    "codebuddy": os.path.join(HOME, ".codebuddy", "skills"),
+    "codex": os.path.join(HOME, ".codex", "skills"),
+    "dsh": os.path.join(HOME, ".dsh", "skills"),
+    "opencode": os.path.join(HOME, ".config", "opencode", "skills"),
+    "workbuddy": os.path.join(HOME, ".workbuddy", "skills"),
+}
+
+# 回退清单（library.json 不可读时使用）
+FALLBACK_PLATFORM_DIRS = [
     ("workbuddy", os.path.join(HOME, ".workbuddy", "skills", "ssh-device-connection")),
     ("codex", os.path.join(HOME, ".codex", "skills", "ssh-device-connection")),
     ("opencode", os.path.join(HOME, ".config", "opencode", "skills", "ssh-device-connection")),
     ("dsh", os.path.join(HOME, ".dsh", "skills", "ssh-device-connection")),
 ]
 
-# 核心区（LOCK）文件：四平台必须逐字节一致
+# 核心区（LOCK）文件：可用平台位点间须逐字节一致
 LOCK_FILES = [
     "SKILL.md",
     "README.md",
@@ -77,6 +111,7 @@ CONTRACT_SUBHEADINGS = ["### 0.1 触发条件", "### 0.2 输入字段", "### 0.3
 
 _fail = []
 _ok = []
+_skip = []
 
 
 def check(cond, label, detail=""):
@@ -88,16 +123,70 @@ def check(cond, label, detail=""):
         print("FAIL  " + label + (("  -> " + detail) if detail else ""))
 
 
+def skip(label, detail=""):
+    """降级记录：目标缺失 / 无法执行时记 SKIP，不算失败、不中断。"""
+    _skip.append(label)
+    print("SKIP  " + label + (("  -> " + detail) if detail else ""))
+
+
 def read(path):
-    with open(path, "r", encoding="utf-8") as fh:
-        return fh.read()
+    """读文本；文件不存在 / 不可读返回 None（由调用方决定 SKIP）。"""
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return None
 
 
 def md5(path):
+    """算 md5；文件不存在 / 不可读返回 None。"""
+    if not os.path.isfile(path):
+        return None
     h = hashlib.md5()
-    with open(path, "rb") as fh:
-        h.update(fh.read())
+    try:
+        with open(path, "rb") as fh:
+            h.update(fh.read())
+    except OSError:
+        return None
     return h.hexdigest()
+
+
+def load_platform_dirs():
+    """平台清单：优先读 magpie library.json（动态口径）；读不到回退硬编码。
+
+    返回 (platform_dirs, unmapped)：
+      platform_dirs = [(agent 名, 技能目录), ...]（已知位点映射成功的）
+      unmapped      = [agent 名, ...]（library.json 挂载但无已知位点映射的）
+    """
+    if MAGPIE_LIBRARY_JSON != _DEFAULT_MAGPIE_LIBRARY_JSON:
+        print("note: 已设置 %s=%s，library.json 路径被环境变量覆盖（默认 %s）"
+              % (MAGPIE_LIBRARY_JSON_ENV, MAGPIE_LIBRARY_JSON, _DEFAULT_MAGPIE_LIBRARY_JSON))
+    try:
+        with open(MAGPIE_LIBRARY_JSON, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        print("WARNING: 未找到 / 无法解析 library.json：%s（%s）；"
+              "回退到内置硬编码平台清单" % (MAGPIE_LIBRARY_JSON, exc))
+        return list(FALLBACK_PLATFORM_DIRS), []
+    agents = []
+    for sk in data.get("skills", []):
+        if sk.get("name") == "ssh-device-connection":
+            agents = sk.get("agents", [])
+            break
+    if not agents:
+        print("WARNING: %s 中无 ssh-device-connection 条目，"
+              "回退到内置硬编码平台清单" % MAGPIE_LIBRARY_JSON)
+        return list(FALLBACK_PLATFORM_DIRS), []
+    dirs, unmapped = [], []
+    for a in agents:
+        base = AGENT_DIR_MAP.get(a)
+        if base is None:
+            unmapped.append(a)
+            continue
+        dirs.append((a, os.path.join(base, "ssh-device-connection")))
+    return dirs, unmapped
 
 
 def strip_quotes(v):
@@ -331,7 +420,7 @@ def looks_like_placeholder(raw):
         return True
     if re.fullmatch(r"^\{\{[^}]*\}\}$", s):             # {{var}}
         return True
-    if re.fullmatch(r"\$[A-Za-z_][A-Za-z0-9_]*", s):    # $VAR
+    if re.fullmatch(r"\$[A-Za-z_][A-Za-z0-9_]*", s):   # $VAR
         return True
     if _PLACEHOLDER_WORDS.match(s):                     # 脱敏词
         return True
@@ -367,7 +456,7 @@ def is_reserved_ip(ip):
         return True
     if o[0] == 198 and o[1] == 51 and o[2] == 100:    # 198.51.100.0/24 TEST-NET-2
         return True
-    if o[0] == 203 and o[1] == 0 and o[2] == 113:     # 203.0.113.0/24 TEST-NET-3
+    if o[0] == 203 and o[1] == 0 and o[2] == 113:    # 203.0.113.0/24 TEST-NET-3
         return True
     if o[0] == 0 and o[1] == 0 and o[2] == 0 and o[3] == 0:      # 未指定
         return True
@@ -436,28 +525,76 @@ def scan_sensitive(roots):
 
 
 def main():
+    # Windows GBK 控制台等窄编码环境：遇不可编码字符（如 ⊆）以替换符输出，不抛栈
+    try:
+        sys.stdout.reconfigure(errors="replace")
+        sys.stderr.reconfigure(errors="replace")
+    except AttributeError:  # 非 reconfigure 环境（极旧 Python）忽略
+        pass
     print("=" * 72)
     print("ssh-device-connection 跨平台一致性自查")
     print("=" * 72)
 
-    # --- 0. 目录存在性 ---
-    for name, d in PLATFORM_DIRS:
-        check(os.path.isdir(d), "目录存在: %s (%s)" % (name, d))
+    platform_dirs, unmapped = load_platform_dirs()
+    mounted = len(platform_dirs) + len(unmapped)
+    print("平台口径（动态）：本机 magpie library.json 挂载 %d 个 agent；"
+          "可映射到已知技能位点 %d 个%s"
+          % (mounted, len(platform_dirs),
+             ("；无已知位点映射（记 SKIP）：%s" % ", ".join(unmapped)) if unmapped else ""))
+    for a in unmapped:
+        skip("平台无已知技能位点映射: %s" % a)
 
-    skill_paths = {name: os.path.join(d, "SKILL.md") for name, d in PLATFORM_DIRS}
+    # --- 0. 目录存在性（缺失记 SKIP，不中断） ---
+    for name, d in platform_dirs:
+        if os.path.isdir(d):
+            check(True, "目录存在: %s (%s)" % (name, d))
+        else:
+            skip("目录不存在: %s (%s)（未安装）" % (name, d))
+
+    skill_paths = {name: os.path.join(d, "SKILL.md") for name, d in platform_dirs}
+    available = {}
     for name, p in skill_paths.items():
-        check(os.path.isfile(p), "SKILL.md 存在: %s" % name)
+        if os.path.isfile(p):
+            check(True, "SKILL.md 存在: %s" % name)
+            available[name] = p
+        else:
+            skip("SKILL.md 缺失: %s（未安装，跳过该位点的检查）" % name)
 
-    master_text = read(skill_paths["workbuddy"])
-    master_dir = dict(PLATFORM_DIRS)["workbuddy"]
+    # master（主版）选择：优先 magpie library 单源；其次取任一可用平台位点
+    if os.path.isfile(os.path.join(MAGPIE_LIBRARY_SKILL, "SKILL.md")):
+        master_dir, master_name = MAGPIE_LIBRARY_SKILL, "magpie-library"
+    elif available:
+        master_name = sorted(available)[0]
+        master_dir = dict(platform_dirs)[master_name]
+    else:
+        master_dir, master_name = None, None
 
-    # --- 1. frontmatter 规范子集 ---
-    for name, p in skill_paths.items():
+    contract_text = None
+    if master_dir is None:
+        skip("主版可读（无任何可用位点）")
+        master_text = None
+    else:
+        master_text = read(os.path.join(master_dir, "SKILL.md"))
+        if master_text is None:
+            skip("主版 SKILL.md 可读: %s" % master_name)
+            master_dir = None
+        else:
+            print("      note: master = %s (%s)" % (master_name, master_dir))
+
+    # 各可用位点 frontmatter 预解析（供 check 1-3）
+    fm_map = {}
+    for name, p in available.items():
+        text = read(p)
+        if text is None:
+            skip("SKILL.md 可读: %s" % name)
+            continue
         try:
-            fm = load_frontmatter(read(p))
+            fm_map[name] = load_frontmatter(text)
         except Exception as exc:  # noqa: BLE001
             check(False, "frontmatter 可解析: %s" % name, str(exc))
-            continue
+
+    # --- 1. frontmatter 规范子集 ---
+    for name, fm in fm_map.items():
         keys = set(fm.keys())
         check(keys <= ALLOWED_FM_KEYS, "frontmatter 仅规范子集键: %s" % name,
               "keys=%s" % sorted(keys))
@@ -476,139 +613,180 @@ def main():
             check(isinstance(meta, dict), "metadata 为映射: %s" % name)
 
     # --- 2. name kebab-case 且等于目录名 ---
-    for name, p in skill_paths.items():
-        fm = load_frontmatter(read(p))
+    for name, fm in fm_map.items():
         nm = fm.get("name", "")
         check(nm == "ssh-device-connection", "name == ssh-device-connection: %s" % name, "name=%r" % nm)
         check(re.fullmatch(r"^[a-z0-9]+(?:-[a-z0-9]+)*$", nm or "") is not None,
               "name 为 kebab-case: %s" % name, "name=%r" % nm)
-        check(os.path.basename(os.path.dirname(p)) == nm,
+        check(os.path.basename(os.path.dirname(skill_paths[name])) == nm,
               "name == 目录名: %s" % name)
 
     # --- 3. description 长度 <= 500 ---
-    for name, p in skill_paths.items():
-        fm = load_frontmatter(read(p))
+    for name, fm in fm_map.items():
         desc = fm.get("description", "")
         check(len(desc) <= 500, "description <= 500 字符: %s" % name, "len=%d" % len(desc))
 
     # --- 4. §0 契约块 ---
-    block = extract_contract_block(master_text)
-    check(block is not None, "§0 契约块可被 ## 0. -> ## 1. 截出")
-    if block is not None:
-        for sub in CONTRACT_SUBHEADINGS:
-            check(sub in block, "契约子标题存在: %s" % sub)
-        bad = contract_is_structured(block)
-        check(not bad, "契约块内无散文（仅标题/表格/代码块）",
-              "offending=%r" % bad[:3])
+    block = None
+    if master_text is None:
+        skip("§0 契约块检查（需主版 SKILL.md）")
+    else:
+        block = extract_contract_block(master_text)
+        check(block is not None, "§0 契约块可被 ## 0. -> ## 1. 截出")
+        if block is not None:
+            for sub in CONTRACT_SUBHEADINGS:
+                check(sub in block, "契约子标题存在: %s" % sub)
+            bad = contract_is_structured(block)
+            check(not bad, "契约块内无散文（仅标题/表格/代码块）",
+                  "offending=%r" % bad[:3])
 
     # --- 5. action / 错误码 逐字一致（§0 vs contract.md） ---
-    contract_path = os.path.join(master_dir, "references", "contract.md")
-    contract_text = read(contract_path)
+    if master_text is None or master_dir is None:
+        skip("action / 错误码一致性检查（需主版与 contract.md）")
+    else:
+        contract_path = os.path.join(master_dir, "references", "contract.md")
+        contract_text = read(contract_path)
+        if contract_text is None:
+            skip("contract.md 可读: %s" % contract_path)
+        else:
+            def extract_actions(text):
+                return {a for a in re.findall(r"`([a-z_]+)`", text) if a in ACTION_SET}
 
-    def extract_actions(text):
-        return {a for a in re.findall(r"`([a-z_]+)`", text) if a in ACTION_SET}
+            def extract_errors(text):
+                return set(re.findall(r"`(E_[A-Z_]+)`", text))
 
-    def extract_errors(text):
-        return set(re.findall(r"`(E_[A-Z_]+)`", text))
-
-    a0, e0 = extract_actions(block or ""), extract_errors(block or "")
-    ac, ec = extract_actions(contract_text), extract_errors(contract_text)
-    check(a0 == ACTION_SET, "§0 action 枚举 = 7 值闭集", "got=%s" % sorted(a0))
-    check(ac == ACTION_SET, "contract.md action 枚举 = 7 值闭集", "got=%s" % sorted(ac))
-    check(a0 == ac, "action 枚举 §0 与 contract.md 逐字一致")
-    check(e0 == ERROR_SET, "§0 错误码 = 18 值闭集", "missing=%s extra=%s"
-          % (sorted(ERROR_SET - e0), sorted(e0 - ERROR_SET)))
-    check(ec == ERROR_SET, "contract.md 错误码 = 18 值闭集", "missing=%s extra=%s"
-          % (sorted(ERROR_SET - ec), sorted(ec - ERROR_SET)))
-    check(e0 == ec, "错误码集合 §0 与 contract.md 逐字一致")
+            a0, e0 = extract_actions(block or ""), extract_errors(block or "")
+            ac, ec = extract_actions(contract_text), extract_errors(contract_text)
+            check(a0 == ACTION_SET, "§0 action 枚举 = 7 值闭集", "got=%s" % sorted(a0))
+            check(ac == ACTION_SET, "contract.md action 枚举 = 7 值闭集", "got=%s" % sorted(ac))
+            check(a0 == ac, "action 枚举 §0 与 contract.md 逐字一致")
+            check(e0 == ERROR_SET, "§0 错误码 = 18 值闭集", "missing=%s extra=%s"
+                  % (sorted(ERROR_SET - e0), sorted(e0 - ERROR_SET)))
+            check(ec == ERROR_SET, "contract.md 错误码 = 18 值闭集", "missing=%s extra=%s"
+                  % (sorted(ERROR_SET - ec), sorted(ec - ERROR_SET)))
+            check(e0 == ec, "错误码集合 §0 与 contract.md 逐字一致")
 
     # --- 6. 错误码命名域闭集 ---
-    # 只取「含 >=2 个下划线」的形如 E_DOMAIN_CONDITION 的令牌；裸域令牌 E_ARG 等不计入
-    tokens = set(re.findall(r"E_[A-Z_]+", master_text)) | set(re.findall(r"E_[A-Z_]+", contract_text))
-    candidates = {t for t in tokens if t.count("_") >= 2}
-    bad_domain = [e for e in candidates
-                  if not re.fullmatch(r"E_(ARG|CONN|AUTH|VERIFY|PLATFORM)_[A-Z_]+", e)]
-    check(not bad_domain, "错误码命名符合 E_<DOMAIN>_<CONDITION>", "bad=%s" % sorted(bad_domain))
-    check(candidates == ERROR_SET, "全文错误码令牌 = 18 值闭集",
-          "missing=%s extra=%s" % (sorted(ERROR_SET - candidates), sorted(candidates - ERROR_SET)))
+    if master_text is None or not contract_text:
+        skip("错误码命名域闭集检查（需主版与 contract.md）")
+    else:
+        # 只取「含 >=2 个下划线」的形如 E_DOMAIN_CONDITION 的令牌；裸域令牌 E_ARG 等不计入
+        tokens = set(re.findall(r"E_[A-Z_]+", master_text)) | set(re.findall(r"E_[A-Z_]+", contract_text))
+        candidates = {t for t in tokens if t.count("_") >= 2}
+        bad_domain = [e for e in candidates
+                      if not re.fullmatch(r"E_(ARG|CONN|AUTH|VERIFY|PLATFORM)_[A-Z_]+", e)]
+        check(not bad_domain, "错误码命名符合 E_<DOMAIN>_<CONDITION>", "bad=%s" % sorted(bad_domain))
+        check(candidates == ERROR_SET, "全文错误码令牌 = 18 值闭集",
+              "missing=%s extra=%s" % (sorted(ERROR_SET - candidates), sorted(candidates - ERROR_SET)))
 
-    # --- 7. 四平台核心区 md5 一致 ---
+    # --- 7. 核心区 md5 一致（仅比对存在文件的位点；缺失记 SKIP） ---
     for rel in LOCK_FILES:
         digests = {}
-        for name, d in PLATFORM_DIRS:
-            fp = os.path.join(d, rel)
-            if os.path.isfile(fp):
-                digests[name] = md5(fp)
+        absent = []
+        for name, d in platform_dirs:
+            dg = md5(os.path.join(d, rel))
+            if dg is None:
+                absent.append(name)
             else:
-                digests[name] = "MISSING"
+                digests[name] = dg
+        if absent:
+            skip("md5 比对参与: %s（%s 缺失）" % (rel, ", ".join(absent)))
+        if not digests:
+            skip("核心区文件存在（至少一个位点）: %s" % rel)
+            continue
         uniq = set(digests.values())
-        check(len(uniq) == 1 and "MISSING" not in uniq,
-              "四平台 md5 一致: %s" % rel, "digests=%s" % digests)
+        check(len(uniq) == 1, "核心区 md5 一致（可用位点）: %s" % rel, "digests=%s" % digests)
 
     # --- 8. 锚点闭集 ---
-    tshoot = read(os.path.join(master_dir, "references", "troubleshooting.md"))
-    scan_texts = []
-    for rel in ["SKILL.md", "README.md", "references/contract.md", "references/troubleshooting.md",
-                "references/install-paths.md", "references/invocation-per-platform.md",
-                "references/execution-boundaries.md"]:
-        scan_texts.append(read(os.path.join(master_dir, rel)))
-    scan_all = "\n".join(scan_texts)
+    if master_text is None or master_dir is None:
+        skip("锚点闭集检查（需主版）")
+    else:
+        tshoot_path = os.path.join(master_dir, "references", "troubleshooting.md")
+        tshoot = read(tshoot_path)
+        if tshoot is None:
+            skip("troubleshooting.md 可读: %s" % tshoot_path)
+            tshoot = ""
+        scan_texts = []
+        for rel in ["SKILL.md", "README.md", "references/contract.md", "references/troubleshooting.md",
+                    "references/install-paths.md", "references/invocation-per-platform.md",
+                    "references/execution-boundaries.md"]:
+            t = read(os.path.join(master_dir, rel))
+            if t is None:
+                skip("扫描文件可读: %s" % rel)
+            else:
+                scan_texts.append(t)
+        scan_all = "\n".join(scan_texts)
 
-    def_trap = defined_ids(master_text, "TRAP") | defined_ids(tshoot, "TRAP")
-    def_rule = defined_ids(master_text, "RULE") | defined_ids(tshoot, "RULE")
-    ref_trap = set(id_pattern("TRAP").findall(scan_all))
-    ref_rule = set(id_pattern("RULE").findall(scan_all))
-    check(ref_trap <= def_trap, "TRAP 引用 ⊆ 定义", "undef=%s" % sorted(ref_trap - def_trap))
-    check(ref_rule <= def_rule, "RULE 引用 ⊆ 定义", "undef=%s" % sorted(ref_rule - def_rule))
+        def_trap = defined_ids(master_text, "TRAP") | defined_ids(tshoot, "TRAP")
+        def_rule = defined_ids(master_text, "RULE") | defined_ids(tshoot, "RULE")
+        ref_trap = set(id_pattern("TRAP").findall(scan_all))
+        ref_rule = set(id_pattern("RULE").findall(scan_all))
+        check(ref_trap <= def_trap, "TRAP 引用 ⊆ 定义", "undef=%s" % sorted(ref_trap - def_trap))
+        check(ref_rule <= def_rule, "RULE 引用 ⊆ 定义", "undef=%s" % sorted(ref_rule - def_rule))
 
-    ref_sec = set(re.findall(r"§(\d+(?:\.\d+)*)", master_text))
-    def_sec = heading_numbers(master_text)
-    check(ref_sec <= def_sec, "SKILL.md 内 §编号引用 ⊆ 标题定义",
-          "undef=%s" % sorted(ref_sec - def_sec))
+        ref_sec = set(re.findall(r"§(\d+(?:\.\d+)*)", master_text))
+        def_sec = heading_numbers(master_text)
+        check(ref_sec <= def_sec, "SKILL.md 内 §编号引用 ⊆ 标题定义",
+              "undef=%s" % sorted(ref_sec - def_sec))
 
     # --- 9. §3 步骤行作用域标签 ---
-    lines = master_text.splitlines()
-    s3 = None
-    e3 = None
-    for idx, ln in enumerate(lines):
-        if ln.startswith("## 3."):
-            s3 = idx
-        if s3 is not None and ln.startswith("## 4."):
-            e3 = idx
-            break
-    step_lines = [ln for ln in lines[s3:e3] if re.match(r"^\d+\. ", ln)]
-    check(len(step_lines) > 0, "§3 检出编号步骤行", "count=%d" % len(step_lines))
-    bad_steps = []
-    for ln in step_lines:
-        found = [t for t in SCOPE_TAGS if t in ln]
-        if len(found) != 1:
-            bad_steps.append(ln[:40])
-    check(not bad_steps, "§3 每步骤行恰好一个作用域标签", "bad=%s" % bad_steps)
+    if master_text is None:
+        skip("§3 作用域标签检查（需主版 SKILL.md）")
+    else:
+        lines = master_text.splitlines()
+        s3 = None
+        e3 = None
+        for idx, ln in enumerate(lines):
+            if ln.startswith("## 3."):
+                s3 = idx
+            if s3 is not None and ln.startswith("## 4."):
+                e3 = idx
+                break
+        if s3 is None or e3 is None:
+            check(False, "§3 区块可被 ## 3. -> ## 4. 截出", "s3=%r e3=%r" % (s3, e3))
+        else:
+            step_lines = [ln for ln in lines[s3:e3] if re.match(r"^\d+\. ", ln)]
+            check(len(step_lines) > 0, "§3 检出编号步骤行", "count=%d" % len(step_lines))
+            bad_steps = []
+            for ln in step_lines:
+                found = [t for t in SCOPE_TAGS if t in ln]
+                if len(found) != 1:
+                    bad_steps.append(ln[:40])
+            check(not bad_steps, "§3 每步骤行恰好一个作用域标签", "bad=%s" % bad_steps)
 
-    # --- 10. 凭据 / 私钥 / 真实 IP 扫描（四平台全文件） ---
+    # --- 10. 凭据 / 私钥 / 真实 IP 扫描（已安装位点全文件） ---
     if _KNOWN_SECRET_SHA256:
         print("      note: 已知敏感值判据已启用（%s 注入 %d 个摘要）"
               % (_KNOWN_SECRET_ENV, len(_KNOWN_SECRET_SHA256)))
     else:
         print("      note: 已知敏感值判据未启用（未注入 %s，静默跳过）" % _KNOWN_SECRET_ENV)
-    findings = scan_sensitive([d for _, d in PLATFORM_DIRS])
+    roots = []
+    for name, d in platform_dirs:
+        if os.path.isdir(d):
+            roots.append(d)
+        else:
+            skip("凭据扫描覆盖: %s（目录缺失）" % name)
+    findings = scan_sensitive(roots)
     if findings:
         for cat, fp, lineno, snippet in findings[:20]:
             print("      HIT  [%s] %s:%d  %s" % (cat, fp, lineno, snippet))
         if len(findings) > 20:
             print("      ... 另有 %d 处命中未列出" % (len(findings) - 20))
-    check(not findings, "四平台全文件无凭据 / 私钥 / 真实 IP",
+    check(not findings, "已安装位点全文件无凭据 / 私钥 / 真实 IP",
           "hits=%d" % len(findings))
 
-    # --- 汇总 ---
+    # --- 汇总（PASS / FAIL / SKIP 三态） ---
     print("-" * 72)
-    print("PASS=%d  FAIL=%d" % (len(_ok), len(_fail)))
+    print("PASS=%d  FAIL=%d  SKIP=%d" % (len(_ok), len(_fail), len(_skip)))
     if _fail:
         print("失败项：")
         for f in _fail:
             print("  - " + f)
         return 1
-    print("全部检查通过。")
+    if not _ok:
+        print("没有任何检查被执行（全部跳过），视为不可判定。")
+        return 1
+    print("全部已执行检查通过（SKIP = 未安装平台或缺失文件，不算失败）。")
     return 0
 
 

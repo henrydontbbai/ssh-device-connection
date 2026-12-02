@@ -22,7 +22,7 @@ compatibility: >-
   需要 OpenSSH 客户端（ssh / sftp / ssh-keygen）与 shell 执行能力；需要读写用户级 SSH 目录；
   密码认证路径以隔离 venv 中的 paramiko 作为 fallback；无执行能力的平台进入只读降级模式。
 metadata:
-  version: "2.1.0"
+  version: "2.2.0"
   author: VibeCraft
 ---
 
@@ -136,11 +136,11 @@ metadata:
 
 用户要求在远程设备上执行什么读写操作，由调用方按用户请求与自身授权策略处理。本技能不替用户决定普通远程操作是否安全，也不拦截用户明确要求的普通读写操作。
 
-本规范为「单源核心 + 平台薄适配层」结构：本文件正文为**平台无关核心**（LOCK，五平台逐字一致），平台差异集中在 `§4 平台适配层` 与 `references/` 适配文件（FREE）。
+本规范为「单源核心 + 平台薄适配层」结构：本文件正文为**平台无关核心**（LOCK，内容只维护**一份**，分发拓扑见 §4.0），平台差异集中在 `§4 平台适配层` 与 `references/` 适配文件（FREE）。
 
 ## 2. 连接信息来源
 
-本技能只用当前系统用户的**标准 SSH 目录** `[本地]`（下文记为 `<user_ssh_dir>`，具体路径由 §4 适配层解析；核心区不写死盘符 / 用户名）：
+本技能只用当前系统用户的**标准 SSH 目录** `[本地]`（下文记为 `<user_ssh_dir>`；核心区不写死盘符 / 用户名）。`<user_ssh_dir>` 的解析规则：**Windows** = `%USERPROFILE%\.ssh`（运行时读 `USERPROFILE` 环境变量，通常为 `C:\Users\<user>\.ssh`）；**macOS / Linux** = `~/.ssh`（即 `$HOME/.ssh`，运行时读 `HOME` 环境变量）；平台判定按当前系统取值（Windows 判据 = `os.name == "nt"` / `%OS%` 含 `Windows_NT`，其余按类 Unix 处理）。
 
 - 不创建、不要求维护独立的 YAML / JSON / 其他设备 inventory。
 - SSH `Host` 别名即设备标识（`device_alias`），SSH 配置及其引用文件即连接信息来源。
@@ -161,12 +161,14 @@ ssh <device_alias>
 
 1. [本地] 检测当前 SSH 配置及其真实依赖（主 `config` 与 `Include` 引用的配置）。
 2. [本地] 收集实际引用的客户端私钥、公钥、证书，以及实际使用的 `known_hosts`。
-3. [本地] 收集当前设备的 `authorized_keys`，用于让其他 Agent 连接当前设备。
-4. [本地] 识别当前设备的 SSH 用户、服务端口与可作为目标的网络地址。
-5. [本地] 为当前设备保留全部候选可达 IP；多网络路径使用网络类型后缀，例如 `<device_alias>-lan` / `<device_alias>-wifi` / `<device_alias>-vpn`。
-6. [本地] 排除 SSH socket、缓存、临时文件、旧备份与未被配置引用的无关私钥。
-7. [本地] 不复制旧设备的 SSH 主机私钥；新设备作为 SSH 目标时生成自己的主机身份。
-8. [本地] 生成 `migration_bundle`（默认 `ssh-device-migration.zip`），并提供**不泄露私钥内容**的文件清单与指纹摘要（见 RULE-09）。
+3. [本地] 列出**不可伪装迁移的外部依赖**并在预览清单中逐项给出处理方式：系统级 known-hosts、`ProxyCommand` / `KnownHostsCommand` 引用的脚本、`IdentityAgent` socket、PKCS#11 / security-key provider、`Match exec` 外部命令，以及不存在的 `Include` 或密钥文件——这些无法随迁移包迁移，必须显式列示，不得声称已迁移。
+4. [本地] 收集当前设备的 `authorized_keys`，用于让其他 Agent 连接当前设备。
+5. [本地] 识别当前设备的 SSH 用户、服务端口与可作为目标的网络地址。
+6. [本地] 为当前设备保留全部候选可达 IP；多网络路径使用网络类型后缀，例如 `<device_alias>-lan` / `<device_alias>-wifi` / `<device_alias>-vpn`。
+7. [本地] 排除 SSH socket、缓存、临时文件、旧备份与未被配置引用的无关私钥。
+8. [本地] 不复制旧设备的 SSH 主机私钥；新设备作为 SSH 目标时生成自己的主机身份。
+9. [本地] 收集与组装先在**临时 staging 目录**完成，staging 用后清理，不留在 `<user_ssh_dir>` 内。
+10. [本地] 生成 `migration_bundle`（默认 `ssh-device-migration.zip`），并提供**不泄露私钥内容**的文件清单与指纹摘要（见 RULE-09）。
 
 本机单方面无法证明某个 IP 对其他网络中的 Agent 可达。导入后必须由实际导入设备再次测试，失败时报告具体地址与错误（`E_CONN_HOST_UNREACHABLE`）。
 
@@ -174,13 +176,15 @@ ssh <device_alias>
 
 1. [本地] 检测当前平台、系统用户、SSH 目录与现有配置（能力探测，见 §4）。
 2. [本地] 读取迁移包内容，先做只读预览；`options.dry_run=true` 时全程零写入。
-3. [本地] 保留当前设备现有 SSH 配置，将迁移内容合并进去，不整份覆盖 `<user_ssh_dir>`。
-4. [平台相关] 按当前平台改写用户目录、私钥路径、证书路径与 SSH 服务配置（见 §4）。
-5. [本地] 合并 `config`、引用文件、实际使用的密钥、`known_hosts` 与 `authorized_keys`，去重并保留现有内容。
-6. [双端] 同名 `Host` 冲突：分别实测双方配置；仅一方可用则保留可用者；两方都可用保留当前配置、迁移侧加唯一数字后缀（如 `<device_alias>-2`）；两方均不可用则保留冲突信息并返回 `E_ARG_HOST_ALIAS_CONFLICT`。
-7. [本地] 将当前设备自身加入连接集合；其主机身份在当前设备本地生成，不从迁移包复制。
-8. [本地] 若需启用 SSH 服务、复制私钥、修改 `authorized_keys` 或写入配置，先做一次统一确认（RULE-10）；确认后批量执行。
-9. [本地] 导入完成后重新生成新版完整迁移包，包含：当前设备自身、当前设备已有可用连接、以及迁移包中已导入的全部设备。
+3. [本地] 解包前校验 ZIP 路径安全：列出包内容，**拒绝**绝对路径、`..` 上跳、反斜杠路径分隔、符号链接 / 硬链接条目与任何包外写入；校验不过则拒绝导入并报明违规条目。
+4. [本地] 把包解到**临时 staging 目录**，全部合并与改写先在 staging 内完成；最终结果经统一确认后才落到 `<user_ssh_dir>`，staging 用后清理。
+5. [平台相关] 按当前平台改写用户目录、私钥路径、证书路径与 SSH 服务配置（见 §4）。
+6. [本地] 合并 `config`、引用文件、实际使用的密钥、`known_hosts` 与 `authorized_keys`，去重并保留现有内容，不整份覆盖 `<user_ssh_dir>`；`Include` 顺序敏感，不得把迁移文件简单追加到 `config` 末尾（RULE-13）。
+7. [本地] 合并后对每个显式 `Host` 别名运行 `ssh -G -F <staging 内最终 config> <alias>` 做语法与解析检查，并与迁移前结果逐别名比对；解析失败的别名保留为显式阻塞项，不静默丢弃。
+8. [双端] 同名 `Host` 冲突：分别实测双方配置；仅一方可用则保留可用者；两方都可用保留当前配置、迁移侧加唯一数字后缀（如 `<device_alias>-2`）；两方均不可用则保留冲突信息并返回 `E_ARG_HOST_ALIAS_CONFLICT`。
+9. [本地] 将当前设备自身加入连接集合；其主机身份在当前设备本地生成，不从迁移包复制。
+10. [本地] 若需启用 SSH 服务、复制私钥、修改 `authorized_keys` 或写入配置，先做一次统一确认（RULE-10）；确认后批量执行。
+11. [本地] 导入完成后重新生成新版完整迁移包，包含：当前设备自身、当前设备已有可用连接、以及迁移包中已导入的全部设备。
 
 ### 3.3 新增单台设备 Add Device（`add_device`）
 
@@ -209,20 +213,32 @@ ssh <device_alias>
 
 ## 4. 平台适配层
 
-> 本节为适配层：允许按平台分叉。事实取值截至 2026-10-05；未由实测确证处显式标注「未验证」。
+> 本节为适配层：允许按平台分叉。事实取值：安装拓扑截至 2026-12-01（本机实测）；能力矩阵截至 2026-10-05。未由实测确证处显式标注「未验证」。
 
-### 4.1 能力 × 平台矩阵
+### 4.0 安装拓扑（magpie 单源 + 每平台路由壳）
+
+本技能的真实分发为三层拓扑（本机实测；**不存在**「每平台一份全文副本」的形态）：
+
+1. **单源层**：`~/.config/magpie/library/skills/ssh-device-connection/` —— 技能真实内容的**唯一事实源**（完整目录：`SKILL.md` + `references/` + `scripts/` 等）。本机该处当前为 110 行旧版；本仓库为开发源，版本见 §7.4。
+2. **路由层**：`~/.config/magpie/skill-router/<hash>/` —— 每个挂载点一个路由目录；其 `.skills/ssh-device-connection` 为指向 library 的符号链接，`<hash>-slash/ssh-device-connection` 为 7 行壳目录。
+3. **平台端点层**：各平台 skills 目录下的** 7 行路由壳**（如 `~/.codex/skills/ssh-device-connection`，为指向 `-slash` 壳的符号链接）。壳只含 frontmatter（`name` / `description` / `disable-model-invocation: true`）与一句指向真实内容的重定向——**壳只做指路，真实内容永远只有 library 一份**。
+
+> 维护纪律：更新技能 = 更新 library 单源（或经发布管线从仓库分发）。**禁止**把全文手工复制到各平台端点、覆盖路由壳；端点内容出现漂移时回到单源排查，不在端点就地修补。
+
+### 4.1 平台发现目录 × 能力矩阵
+
+> 平台数量为**动态口径**：以本机 `~/.config/magpie/library.json` 的 `skills[ssh-device-connection].agents` 为准——截至 2026-12-01 实测挂载 **15 个 agent**（claude / codebuddy / codex / codex@wsl / commandcode / cursor / droid / dsh / grok / kimi / opencode / qoder / qoder-cn / workbuddy / workbuddy-ai）。`scripts/verify-consistency.py` 可映射到已知用户级技能位点的为 6 个（claude / codebuddy / codex / opencode / dsh / workbuddy），其余 agent 暂无已知位点映射，自查时记 SKIP。下表仅列**已实测适配、有能力差异记录**的 5 个平台（与挂载总数 15 无冲突：其余已挂载 agent 复用同一单源，暂无独立能力差异记录）；「发现目录」指各平台从哪里**发现**本技能（**非副本存放目录**；本机实际形态多为 §4.0 所述 7 行路由壳）。
 
 | 能力维度 | codex | opencode | Claude Code | WorkBuddy | DeepSeek Harness (dsh) |
 |---|---|---|---|---|---|
-| 用户级技能目录 | `~/.codex/skills`（实证）/ `$HOME/.agents/skills`（文档） | `~/.config/opencode/skills` | `~/.claude/skills`（未验证：本机未安装） | `~/.workbuddy/skills` | `~/.dsh/skills` |
+| 用户级技能目录（发现） | `$CODEX_HOME/skills`（实证 = `~/.codex/skills`）；文档另列 `$HOME/.agents/skills` | `~/.config/opencode/skills` | `~/.claude/skills`（Personal；本机经 `magpie-skills` 挂载可达，见 §4.0） | `~/.workbuddy/skills` | `$DSH_HOME/skills`（默认 `~/.dsh/skills`，rank 400）；另 `~/.agents/skills`（rank 500） |
 | 项目级技能目录 | `$CWD/.agents/skills` 向上至 repo root | `.opencode/skills` | `.claude/skills` | 未验证 | `<root>/.dsh/skills` |
-| 文件形态 | `<name>/SKILL.md` + 可选 `agents/openai.yaml` | `<name>/SKILL.md` | `<name>/SKILL.md` | `<name>/SKILL.md` | `<name>/SKILL.md` |
+| 文件形态 | `<name>/SKILL.md` + 可选 `agents/openai.yaml` | `<name>/SKILL.md` | `<name>/SKILL.md` | `<name>/SKILL.md` | `<name>/SKILL.md` 或 `<name>.md`（**不支持嵌套递归发现**） |
 | 未知字段容忍 | 忽略 | 忽略 | **分发路径硬报错** | 忽略 | 忽略 |
 | 显式参数传递 | 无 | 无 | **原生** `$ARGUMENTS` | 无 | 无 |
 | 执行能力 | 内核沙箱 + 审批 | 由 agent `tools` / `permission` 决定 | `allowed-tools` | Bash 工具（需授权） | 多模式 + 插件 |
 | `description` 展示上限 | 列表预算 2% / 8000 字符 | 1024 | 合并截断 1536 | 未验证 | 截断 500 |
-| 本机实证 | 有 | 有 | **无** | 有 | 有 |
+| 本机实证 | 有（7 行壳端点） | 有（经 `magpie-skills` 挂载可达；无直接条目） | 有（经 magpie 挂载） | 有（经 `magpie-skills` 挂载可达；无直接条目） | 有（7 行壳端点） |
 
 完整路径映射见 `references/install-paths.md`；逐平台触发方式见 `references/invocation-per-platform.md`；逐平台沙箱 / 审批 / 超时边界见 `references/execution-boundaries.md`。
 
@@ -294,13 +310,16 @@ ssh <device_alias>
 作用域标签闭集：`[本地]` / `[远程]` / `[平台相关]` / `[双端]`。本机写入限制（TRAP-01）只适用于 `[本地]` 用户级 SSH 目录下的既有文件；`[远程]` 文件经 `sftp` / `exec` 操作不受此限。两者不得混为一谈。
 
 #### RULE-12 Windows 用户级 SSH 目录 ACL 收紧
-`[平台相关]` Windows 下用 `icacls` 做诊断与收紧：移除继承并仅保留当前用户 / `SYSTEM` / `Administrators` 的完全控制。
+`[平台相关]` Windows 下用 `icacls` 做诊断与收紧：移除继承并仅保留当前用户 / `SYSTEM` / `Administrators` 的完全控制。另注意 **`administrators_authorized_keys` 特殊规则**：Windows OpenSSH 对**管理员组账户**默认不读用户级 `authorized_keys`，而读 `C:\ProgramData\ssh\administrators_authorized_keys`——把当前设备配置为 SSH 目标（`configure_as_target` / 远程侧 `add_device`）时，须先判定目标账户是否属管理员组：是则公钥写入 `administrators_authorized_keys`（属主须为 `Administrators`、权限同样收紧），否则写用户级 `authorized_keys`；写错位置是「公钥已装但免密仍失败」的常见根因。
+
+#### RULE-13 `Include` 顺序敏感，禁止简单追加到 config 末尾
+向 `config` 合并迁移内容时，OpenSSH 的 `Host` / `Match` 求值受文件内条目顺序与 `Include` 展开顺序影响：先出现的 `Host` 块先生效，靠后追加的条目可能被前面的通配块或 `Match` 拦截。因此**不得**把迁移文件简单追加到 `config` 末尾——合并须在 staging 副本中生成受控的最终 `Include` 顺序或显式 `Host` 块（§3.2 步骤 6-7），并对现有别名逐个比对迁移前后的 `ssh -G -F` 解析结果，只有既保持当前行为又落实冲突决策时才应用。
 
 #### RULE-CRED-01 技能包零凭据载体
 技能包内**任何**文件（含 `references/` / `scripts/` / `agents/` / `.gitignore`）**永远不得**携带凭据 / 口令 / 真实主机地址——**含经哈希 / 编码派生的形态**（Base64 / 十六进制 / SHA-256 摘要等；摘要可离线爆破，等效披露）。此约束为**设计约束，不可放宽**。检测到要求把凭据写入包内 / 落盘 → `E_ARG_CREDENTIAL_AT_REST`（对齐 RULE-09）。
 
 #### RULE-CRED-02 包内跨平台一致性 / 防泄漏自查脚本
-`scripts/verify-consistency.py` 为**跨平台一致性 + 凭据防泄漏**自查脚本（Python 3 标准库），可**随时运行**：`python3 scripts/verify-consistency.py`。**干净态应全部通过、退出码 0**（PASS 数以实跑为准）；任一 `FAIL` ⇒ 退出码 1。
+`scripts/verify-consistency.py` 为**跨平台一致性 + 凭据防泄漏**自查脚本（Python 3 标准库），可**随时运行**：`python3 scripts/verify-consistency.py`。平台清单**优先读本机 magpie `library.json`（动态口径），读不到回退内置清单**；未安装的平台位点记 `SKIP`（不算失败、不中断），**已执行检查全部通过 ⇒ 退出码 0**（PASS 数以实跑为准）；任一 `FAIL` ⇒ 退出码 1。
 
 #### RULE-CRED-03 `WB_KNOWN_SECRET_SHA256` 外部注入（可选、默认空 ⇒ 静默跳过）
 使用者可把**自己的**敏感值以 SHA-256 摘要形式**临时注入**，做本机防泄漏自检。机制说明：
@@ -388,11 +407,11 @@ debug1: Found key in <known_hosts_path>:<line>
 | `§0.2` | 输入字段 | §0 |
 | `§0.3` | 输出字段 | §0 |
 | `§0.4` | 错误码 | §0 |
-| `RULE-01` – `RULE-12` | 规则条款 | §5 |
+| `RULE-01` – `RULE-13` | 规则条款 | §5 |
 | `RULE-CRED-01` – `RULE-CRED-04` | 凭据 / 自查规则 | §5 |
 | `TRAP-01` – `TRAP-03` | 陷阱详情 | §6.2 |
 | `§3.1` – `§3.4` | 标准流程 | §3 |
-| `§4.1` – `§4.5` | 平台适配 | §4 |
+| `§4.0` – `§4.5` | 平台适配 | §4 |
 
 ### 7.3 文件清单
 
@@ -402,10 +421,11 @@ debug1: Found key in <known_hosts_path>:<line>
 | `README.md` | 叙述 | 人读入口：是什么 / 为什么 / 去哪看 | 可自由改写 |
 | `references/contract.md` | ■核心 | 调用契约 SSOT（触发 / 输入 / 输出 / 错误码） | 契约枚举逐字锁定 |
 | `references/troubleshooting.md` | ◐ | 症状索引 + TRAP 详情（扩写） | 可扩写，编号锁定 |
-| `references/install-paths.md` | □适配 | 五平台安装路径映射 | 单份汇总，**四平台同份、逐字节锁定**；平台差异在**文件内部按平台分节** |
-| `references/invocation-per-platform.md` | □适配 | 逐平台触发方式 | 单份汇总，**四平台同份、逐字节锁定**；平台差异在**文件内部按平台分节** |
-| `references/execution-boundaries.md` | □适配 | 逐平台沙箱 / 审批 / 超时边界 | 单份汇总，**四平台同份、逐字节锁定**；平台差异在**文件内部按平台分节** |
+| `references/install-paths.md` | □适配 | 安装路径映射（按实测，含 magpie 拓扑） | 单份维护，随实测重写；平台差异在**文件内部按平台分节** |
+| `references/invocation-per-platform.md` | □适配 | 逐平台触发方式 | 单份维护（随 §4.0 单源分发）；平台差异在**文件内部按平台分节** |
+| `references/execution-boundaries.md` | □适配 | 逐平台沙箱 / 审批 / 超时边界 | 单份维护（随 §4.0 单源分发）；平台差异在**文件内部按平台分节** |
 | `scripts/verify-consistency.py` | 工具 | 跨平台一致性自查（漂移检测，Python 3 标准库） | 可维护 |
+| `scripts/validate_migration_package.sh` | 工具 | 迁移包完整性校验（校验 `ssh-device-migration.zip` 的非秘密结构：ZIP 路径、必需文件与权限位；POSIX `sh`） | 可维护 |
 | `agents/openai.yaml` | □适配 | Codex 专属适配层（其余平台忽略） | 可维护 |
 | `.gitignore` | 工程 | 忽略迁移包与凭据落盘产物 | 可维护 |
 
@@ -414,5 +434,6 @@ debug1: Found key in <known_hosts_path>:<line>
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 2026-09-05 | 1.x | 项目初始化；单平台（Codex / workbuddy）SSH 连接与迁移规范 |
-| 2026-10-05 | 2.0.0 | 跨 agent 平台通用化：规范子集 frontmatter + §0 契约块 + 平台适配层；吸收只读审计 D1–D11 / M1–M7（更正 TRAP-02 机制、TRAP-03 双分支与 `known_hosts` 策略、补权限 / 结构 / 指纹校验）；同步四平台副本 |
-| 2026-10-06 | 2.1.0 | 收口：补 WorkBuddy 发布字段 `description_zh` / `description_en`（§4.5 说明各平台容忍差异）；运行时机制入核心区（RULE-CRED-01 ~ RULE-CRED-04：零凭据载体 / 自查脚本 / `WB_KNOWN_SECRET_SHA256` 外部注入 / 密码路径与系统级工具禁令）；同步四平台副本 |
+| 2026-10-05 | 2.0.0 | 跨 agent 平台通用化：规范子集 frontmatter + §0 契约块 + 平台适配层；吸收只读审计 D1–D11 / M1–M7（更正 TRAP-02 机制、TRAP-03 双分支与 `known_hosts` 策略、补权限 / 结构 / 指纹校验） |
+| 2026-10-06 | 2.1.0 | 收口：补 WorkBuddy 发布字段 `description_zh` / `description_en`（§4.5 说明各平台容忍差异）；运行时机制入核心区（RULE-CRED-01 ~ RULE-CRED-04：零凭据载体 / 自查脚本 / `WB_KNOWN_SECRET_SHA256` 外部注入 / 密码路径与系统级工具禁令）。（历史注：2.0.0 / 2.1.0 当时的分发动作以平台副本同步方式进行，该模型已于 2.2.0 废止） |
+| 2026-12-02 | 2.2.0 | 安装模型改写为 magpie 单源路由（新增 §4.0）；平台口径动态化（以 `library.json` 为准，不写死平台数）；`references/install-paths.md` 按实测重写；自查脚本加降级（PASS / FAIL / SKIP 三态，缺位点不崩）；恢复 A 代安全与运维细节（ZIP 路径校验 / staging 纪律 / `ssh -G -F` 检查 / `Include` 顺序 RULE-13 / 外部依赖清单 / `administrators_authorized_keys`）；修复 `<user_ssh_dir>` 解析失锚（§2 补 Windows / macOS / Linux 落地规则）；补齐 `MAGPIE_LIBRARY_JSON` 覆盖入口（`verify-consistency.py` 支持环境变量覆盖 library.json 路径，读不到告警后回退、不静默）与恢复 `scripts/validate_migration_package.sh`（自 A 代老版逐字节恢复） |
