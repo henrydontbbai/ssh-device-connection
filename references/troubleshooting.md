@@ -18,14 +18,14 @@
 | 追加公钥后免密登录仍失败，但文件里「看起来有」这行 | TRAP-02 / RULE-03 | 失败 | 末行缺换行致新公钥并入上一行 comment；实测 `BatchMode=yes` 复核 |
 | `Permission denied` 写 `[本地]` 用户级 SSH 目录下既有文件（`icacls` 显示有 `F`） | TRAP-01 | 失败 | 换写入方式；根因未确证，禁止删重建 |
 | `sshd -t` 报错，或权限 / 属主改动后免密失效 | RULE-04 | 失败 | `chown` / `chmod` + `sshd -t` 复核 |
-| `known_hosts` 里出现 `# <host>:<port> SSH-…` / `Connection closed` / `CategoryInfo` | RULE-05 | 失败（污染） | 清理为三列，丢弃垃圾行 |
+| `known_hosts` 里混入终端错误文本 | RULE-05 | 待核对 | 保护注释、哈希和撤销记录，核实后只处理损坏的行 |
 | `authorized_keys` 某行含字面 `\n` 或垃圾行（如 `install -d -m 700 /root/.ssh`） | RULE-06 | 失败（畸形） | 修复该行结构 |
 
 ## 6.2 陷阱详情
 
 ### TRAP-01 本地用户级 SSH 目录既有文件的写入方式限制
 
-**现象**：`[本地]` 同一路径下，`<user_ssh_dir>` 里**已存在**的文件（`config`、`known_hosts`）与新建文件可能表现不一致——实测某些写入方式报 `Permission denied`，而追加模式成功（`icacls` 显示 `Administrator` 有 `F`，证明**非 ACL 差异**）。
+**现象**。`[本地]` 同一路径下，`<user_ssh_dir>` 里已存在的文件（`config`、`known_hosts`）与新建文件可能表现不一致。遇到过某些写入方式报 `Permission denied`，而追加模式成功。即使 `icacls` 显示当前用户有 `F`，仍需查明原因。
 
 **作用域**：仅适用于 `[本地]` 用户级 SSH 目录下的**既有文件**；`[远程]` 文件经 `sftp` / `exec` 操作不受此限（RULE-11）。
 
@@ -107,6 +107,12 @@ Host key for <host> has changed
 → 返回 `E_VERIFY_HOSTKEY_CHANGED` 并**拒绝连接**。
 
 **正确写入策略（RULE-02，更正旧 D6）**：按**实际查询键**写 `host_key_entry`——默认 = 实际连接主机名（通常为 `HostName`，如 IP）。**仅当**设置了 `HostKeyAlias`（或以别名作为查询键）时，才**再补**别名条目。「必须同时写别名与 IP 两条」是**过度约束**，予以废止。
+
+### TRAP-04 配置、连通性与授权是三项检查
+
+`plan` 成功只表示本地选路有依据。`ssh -G` 也不验证网络、身份或登录。`verify` 必须在实际发起连接的新电脑上运行。`missing_identity` 表示缺少本地身份文件。`missing_host_trust` 时核对所有已配置的信任文件，不能接受未知指纹来继续。
+
+如果 `transfer` 的 LAN 候选遇到主机指纹变化或认证失败，先停止该设备的操作。`unconfirmed` 包括握手中断等无法确定阶段的情况。单独的 `Connection closed by ...` 不足以判断阶段。只有本机 OpenSSH 确认对方在发送 SSH 版本信息前关闭连接，才记为 `closed_before_banner`。此时仅限自动传输选路可以改试同设备的 Tailscale 路径。显式指定的路径始终不切换。Tailscale 地址本身不能证明目标运行了原生 Tailscale SSH 服务。
 
 ## 6.3 与规则条款的交叉引用
 

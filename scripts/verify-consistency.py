@@ -42,7 +42,7 @@
   - master（主版）优先取 magpie library 单源目录，其次取任一**真全量**平台
     位点（路由壳不作主版）。
 
-用法：python3 verify-consistency.py
+用法：python3 verify-consistency.py [--source]。--source 只检查脚本所在项目。
 环境变量：MAGPIE_LIBRARY_JSON —— 覆盖 magpie library.json 的读取路径
   （默认 ~/.config/magpie/library.json）。设置后脚本从该路径读平台清单；
   读不到 / 非法 JSON / 无 ssh-device-connection 条目时打印明确告警，
@@ -50,6 +50,7 @@
 退出码：0 = 已执行检查全部通过；1 = 有失败项（或无任何可检查对象）。
 """
 
+import argparse
 import hashlib
 import json
 import os
@@ -68,12 +69,19 @@ MAGPIE_LIBRARY_SKILL = os.path.join(HOME, ".config", "magpie", "library",
 
 # 已知 agent 名 -> 用户级技能目录（位点映射依据；未列出的 agent 暂无已知映射）
 AGENT_DIR_MAP = {
+    "agy": os.path.join(HOME, ".gemini", "config", "skills"),
     "claude": os.path.join(HOME, ".claude", "skills"),
     "codebuddy": os.path.join(HOME, ".codebuddy", "skills"),
     "codex": os.path.join(HOME, ".codex", "skills"),
+    "commandcode": os.path.join(HOME, ".commandcode", "skills"),
+    "cursor": os.path.join(HOME, ".cursor", "skills"),
+    "droid": os.path.join(HOME, ".factory", "skills"),
     "dsh": os.path.join(HOME, ".dsh", "skills"),
     "opencode": os.path.join(HOME, ".config", "opencode", "skills"),
+    "openmausbot": os.path.join(HOME, ".openmausbot", "imported-skills"),
+    "pi": os.path.join(HOME, ".pi", "agent", "skills"),
     "workbuddy": os.path.join(HOME, ".workbuddy", "skills"),
+    "workbuddy-ai": os.path.join(HOME, ".workbuddy-ai", "skills"),
 }
 
 # 回退清单（library.json 不可读时使用）
@@ -94,6 +102,14 @@ LOCK_FILES = [
     "references/install-paths.md",
     "references/invocation-per-platform.md",
     "references/execution-boundaries.md",
+    "references/portable.md",
+    "references/history.md",
+    "references/workbuddy.yaml",
+    "scripts/ssh_devices.py",
+    "scripts/ssh_devices.ps1",
+    "scripts/ssh_profiles.py",
+    "scripts/ssh_bundle.py",
+    "scripts/validate_migration_package.sh",
     "scripts/verify-consistency.py",
     "agents/openai.yaml",
 ]
@@ -168,6 +184,12 @@ def load_platform_dirs():
       platform_dirs = [(agent 名, 技能目录), ...]（已知位点映射成功的）
       unmapped      = [agent 名, ...]（library.json 挂载但无已知位点映射的）
     """
+    shared = os.path.join(HOME, '.agents', 'skills', 'ssh-device-connection')
+    if (MAGPIE_LIBRARY_JSON == _DEFAULT_MAGPIE_LIBRARY_JSON
+            and os.path.isfile(os.path.join(shared, 'SKILL.md'))
+            and not os.path.isfile(os.path.join(MAGPIE_LIBRARY_SKILL, 'SKILL.md'))):
+        print('使用用户级共享技能目录。')
+        return [('user-shared', shared)], []
     if MAGPIE_LIBRARY_JSON != _DEFAULT_MAGPIE_LIBRARY_JSON:
         print("note: 已设置 %s=%s，library.json 路径被环境变量覆盖（默认 %s）"
               % (MAGPIE_LIBRARY_JSON_ENV, MAGPIE_LIBRARY_JSON, _DEFAULT_MAGPIE_LIBRARY_JSON))
@@ -202,7 +224,11 @@ def load_platform_dirs():
         if base is None:
             unmapped.append(a)
             continue
-        dirs.append((a, os.path.join(base, "ssh-device-connection")))
+        direct = os.path.join(base, 'ssh-device-connection')
+        routed = os.path.join(base, 'magpie-skills', '.skills', 'ssh-device-connection')
+        if not os.path.isfile(os.path.join(direct, 'SKILL.md')) and os.path.isfile(os.path.join(routed, 'SKILL.md')):
+            direct = routed
+        dirs.append((a, direct))
     return dirs, unmapped
 
 
@@ -303,6 +329,9 @@ def detect_routing_shell(text):
     # 指路目标提取：取全部 SKILL.md 形态的令牌，优先「像路径」的（含分隔符 /
     # 盘符），取最后一个——指路语通常先提"its SKILL.md"再给真实路径，裸令牌
     # 不是目标。不做「存在即优先」（避免目标缺失时误命中 cwd 下同名文件）。
+    quoted = re.findall(r'`([^`\n]+[\\/]SKILL\.md)`', body_text)
+    if quoted:
+        return os.path.expanduser(quoted[-1])
     cands = [m.group(0).strip("`'\"") for m in re.finditer(r"\S*SKILL\.md", body_text)]
     if not cands:
         return None
@@ -531,7 +560,7 @@ def mask_hit(category, matched):
 
 def iter_files(root):
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in (".git",)]
+        dirnames[:] = [d for d in dirnames if d not in (".git", ".snapshots", "__pycache__")]
         for fn in filenames:
             yield os.path.join(dirpath, fn)
 
@@ -592,12 +621,24 @@ def main():
     print("ssh-device-connection 跨平台一致性自查")
     print("=" * 72)
 
-    platform_dirs, unmapped = load_platform_dirs()
+    parser = argparse.ArgumentParser(description="检查工作区或 Magpie 技能安装位点")
+    parser.add_argument('--source', action='store_true', help='只检查当前脚本所在项目，不读取已安装版')
+    source = parser.parse_args().source
+    if source:
+        platform_dirs, unmapped = [('source', os.path.dirname(os.path.dirname(os.path.abspath(__file__))))], []
+    else:
+        platform_dirs, unmapped = load_platform_dirs()
     mounted = len(platform_dirs) + len(unmapped)
-    print("平台口径（动态）：本机 magpie library.json 挂载 %d 个 agent；"
+    print("检查开发源" if source else "检查用户级共享目录" if platform_dirs and platform_dirs[0][0] == 'user-shared' else "平台口径（动态）：本机 magpie library.json 挂载 %d 个 agent；"
           "可映射到已知技能位点 %d 个%s"
           % (mounted, len(platform_dirs),
              ("；无已知位点映射（记 SKIP）：%s" % ", ".join(unmapped)) if unmapped else ""))
+    if not source and os.path.isfile(os.path.join(MAGPIE_LIBRARY_SKILL, 'SKILL.md')):
+        platform_dirs.append(('magpie-library', MAGPIE_LIBRARY_SKILL))
+    for name, root in platform_dirs:
+        if name in ('source', 'magpie-library', 'user-shared'):
+            missing = [rel for rel in LOCK_FILES if not os.path.isfile(os.path.join(root, rel))]
+            check(not missing, '核心文件齐全: ' + name, 'missing=%s' % missing)
     for a in unmapped:
         skip("平台无已知技能位点映射: %s" % a)
 
@@ -636,7 +677,7 @@ def main():
     # master（主版）选择：优先 magpie library 单源；其次取任一真全量位点
     # （路由壳不作主版——壳不是真实内容；无真全量位点时主版检查记 SKIP）
     full_sites = {n: p for n, p in available.items() if n not in shell_targets}
-    if os.path.isfile(os.path.join(MAGPIE_LIBRARY_SKILL, "SKILL.md")):
+    if not source and os.path.isfile(os.path.join(MAGPIE_LIBRARY_SKILL, "SKILL.md")):
         master_dir, master_name = MAGPIE_LIBRARY_SKILL, "magpie-library"
     elif full_sites:
         master_name = sorted(full_sites)[0]
@@ -731,6 +772,11 @@ def main():
         if tname != "ssh-device-connection":
             detail += "（目标 name=%r 与本技能不符）" % tname
         check(tname == "ssh-device-connection", "路由壳指路目标存在且可穿透: %s" % name, detail)
+        if master_dir:
+            routed_dir = os.path.dirname(target)
+            differences = [rel for rel in LOCK_FILES if not os.path.isfile(os.path.join(routed_dir, rel))
+                           or md5(os.path.join(routed_dir, rel)) != md5(os.path.join(master_dir, rel))]
+            check(not differences, '路由目标与主版文件一致: ' + name, 'differences=%s' % differences)
 
     # --- 4. §0 契约块 ---
     block = None
@@ -828,7 +874,7 @@ def main():
         scan_texts = []
         for rel in ["SKILL.md", "README.md", "references/contract.md", "references/troubleshooting.md",
                     "references/install-paths.md", "references/invocation-per-platform.md",
-                    "references/execution-boundaries.md"]:
+                    "references/execution-boundaries.md", "references/portable.md"]:
             t = read(os.path.join(master_dir, rel))
             if t is None:
                 skip("扫描文件可读: %s" % rel)
@@ -905,7 +951,7 @@ def main():
     if not _ok:
         print("没有任何检查被执行（全部跳过），视为不可判定。")
         return 1
-    print("全部已执行检查通过（SKIP = 未安装平台或缺失文件，不算失败）。")
+    print("全部已执行检查通过。未映射、缺失或不适用于路由壳的检查记作 SKIP。")
     return 0
 
 

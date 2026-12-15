@@ -1,33 +1,35 @@
-# 安装路径映射 INSTALL PATHS（适配层）
+# 安装位置与跨 Agent 复用
 
-> 事实取值截至 **2026-12-01**（本机实测：`ls` / `readlink` / `wc -l` / `md5sum`；依据 `~/.config/magpie/library.json`）。文档说法与本机实证冲突时以本机实证为准并显式标注；查不到的写「未验证」。
->
-> 平台数量为**动态口径**：本机 magpie 实际挂载 **15 个 agent**（取值来源 = `~/.config/magpie/library.json` 的 `skills[ssh-device-connection].agents`；清单见 `SKILL.md §4.1`）。
+## 一台电脑上换 Agent
 
-## 真实分发拓扑（magpie 单源 + 每平台路由壳）
+只有能加载该技能、使用同一系统用户的 OpenSSH 配置并有执行权限的 Agent 才能复用连接。技能文件不包含个人设备登记。沙箱、其他用户和其他电脑可能使用不同的 SSH 目录。新会话中可先说「用 ssh-device-connection 检查 studio 的 SSH 登录」。
 
-本机技能分发**不是**「每个平台复制一份全文」，而是三层（详见 `SKILL.md §4.0`）：
+## Magpie 分发
 
-| 层 | 路径（本机实测） | 形态 |
+以 `~/.config/magpie/library.json` 记录的分发对象和文件系统实际入口为准。以下路径来自 Windows 环境的核验，其他版本可能不同。`~` 为当前用户目录。
+
+| 形态 | 位置或识别方式 | 验证方法 |
 |---|---|---|
-| 单源（唯一真实内容） | `~/.config/magpie/library/skills/ssh-device-connection/` | 完整技能目录（`SKILL.md` 110 行旧版 + `references/` + `scripts/` 等；本仓库 v2.2.0 为开发源，尚未发布安装） |
-| 路由 | `~/.config/magpie/skill-router/<hash>/` | 共 15 个路由目录；其中 `.skills/ssh-device-connection` 为指向 library 的符号链接，另有 **3 个含本技能的** `<hash>-slash/ssh-device-connection` 形式的 7 行壳目录（`c5254f6cd015-slash` / `815d38d4708f-slash` / `80150c027404-slash`；本机 `-slash` 目录总数为 4 个，第 4 个 `234ed89d5218-slash` 不含本技能，属正常） |
-| 平台端点 | 各平台 skills 目录（见下表） | 多为指向 `-slash` 壳的符号链接；壳只含 frontmatter（`name` / `description` / `disable-model-invocation: true`）与一句指向真实内容的重定向 |
+| 技能源目录 | `~/.config/magpie/library/skills/ssh-device-connection/` | 核对 `SKILL.md` 版本和配套脚本 |
+| 统一入口 | `<发现目录>/magpie-skills/.skills/ssh-device-connection/` | 跟随链接，确认能读到脚本和实际技能说明 |
+| 独立命令入口 | `<发现目录>/ssh-device-connection/SKILL.md` 只有很短的转向说明 | 按其中指向的绝对路径加载真正的技能 |
+| 托管副本 | 技能目录内有 `.magpie-library` 和全套文件 | 比对实际版本和内容。源目录变更后需核实副本是否同步 |
 
-> 维护纪律：更新技能 = 更新 library 单源（或经发布管线从仓库分发）；**禁止**把全文手工复制到平台端点、覆盖路由壳。端点内容出现漂移时回到单源排查。
+更新 Magpie 的源目录或使用既有发布流程。不要把全文写入命令入口，不在托管副本里单独开发。`python -B scripts/verify-consistency.py` 检查已知入口及其目标。`--source` 只检查当前开发目录。未映射或缺失的位置会显示 `SKIP`。文件一致性不证明每个平台都已用新会话触发过技能。
 
-## 平台发现目录（本机实测，每行可用 `ls` 复现）
+| 平台 | 用户级发现目录 |
+|---|---|
+| Codex、DeepSeek Harness、Claude Code | `~/.codex/skills`、`~/.dsh/skills`、`~/.claude/skills` |
+| OpenCode、Cursor、Command Code | `~/.config/opencode/skills`、`~/.cursor/skills`、`~/.commandcode/skills` |
+| Droid、Pi | `~/.factory/skills`、`~/.pi/agent/skills` |
+| WorkBuddy、WorkBuddy AI | `~/.workbuddy/skills`、`~/.workbuddy-ai/skills` |
+| agy、OpenMausBot | `~/.gemini/config/skills`、`~/.openmausbot/imported-skills` |
 
-| 平台（agent） | 发现目录 | 本机实际形态（`ssh-device-connection`） | 真实内容位置 |
-|---|---|---|---|
-| codex | `~/.codex/skills` | **符号链接** → `~/.config/magpie/skill-router/c5254f6cd015-slash/ssh-device-connection`（7 行壳） | library |
-| DeepSeek Harness (dsh) | `~/.dsh/skills` | **符号链接** → `~/.config/magpie/skill-router/815d38d4708f-slash/ssh-device-connection`（7 行壳） | library |
-| factory（未见于 library.json agents 清单，实测存在端点） | `~/.factory/skills` | **符号链接** → `~/.config/magpie/skill-router/80150c027404-slash/ssh-device-connection`（7 行壳） | library |
-| Claude Code | `~/.claude/skills` | 无直接 `ssh-device-connection` 条目；经 `magpie-skills`（→ `skill-router/8214c05c45e8`）的 `.skills/ssh-device-connection`（→ library 符号链接）**可达** | library |
-| WorkBuddy | `~/.workbuddy/skills` | 无直接 `ssh-device-connection` 条目；经 `magpie-skills`（→ `skill-router/32ea4a99d77a`）的 `.skills/ssh-device-connection`（→ library 符号链接）**可达** | library |
-| opencode | `~/.config/opencode/skills` | 无直接 `ssh-device-connection` 条目；经 `magpie-skills`（→ `skill-router/ef276eead809`）的 `.skills/ssh-device-connection`（→ library 符号链接）**可达** | library |
-| codebuddy | `~/.codebuddy/skills` | **不存在**（`~/.codebuddy/` 存在但仅含 `diagnostics/`、`logs/`，无 skills 目录；library.json `applied.codebuddy.skills` 已列本技能，说明该位点曾为分发端点，现状见历史备份） | 不适用（本机该位点无本技能内容） |
-| 通用兼容目录 `.agents` | `~/.agents/skills` | **存在但无本技能**（目录内有其他技能；本技能不经此分发） | 不适用（本机该位点无本技能内容） |
+## 在没有 Magpie 的电脑安装
+
+在尚未使用 Magpie 管理技能的电脑上，可以安装到 `~/.agents/skills/ssh-device-connection/`。用 Codex 的 `skills/list` 刷新并核实发现结果。用 Windows 的 `scripts/ssh_devices.ps1` 测试入口，即使系统 PATH 没有 Python，也能尝试 Codex 和 DeepSeek 已安装的 Python。安装技能不自动导入设备或授权。
+
+安装完整的 `ssh-device-connection/` 技能目录，保留 `SKILL.md`、`scripts/`、`references/`、`agents/` 和许可文件。排除开发快照、仓库元数据、迁移包及个人 SSH 文件。分发给 WorkBuddy 时，如发布流程要求本地化字段，可在分发副本中采用 `workbuddy.yaml`。安装后的选路和迁移见 [换机手册](portable.md)。
 
 ## 项目级技能目录（文档口径，非本机安装形态）
 
@@ -38,18 +40,3 @@
 | Claude Code | `.claude/skills`、`<subdir>/.claude/skills` | 可提交共享；plugin = `<plugin>/skills/<name>/SKILL.md` |
 | WorkBuddy | **未验证** | 官方未公开项目级技能路径 |
 | DeepSeek Harness (dsh) | `<root>/.dsh/skills`、`<root>/.agents/skills` | project 根 = 最近含 `.git` 祖先 |
-
-## 安装方式
-
-**本机不采用手工复制**：技能分发由 magpie 以「library 单源 + skill-router 路由 + 平台端点壳」完成（见上）。要更新本机各平台可见的技能内容，更新 library 单源（或经发布管线从本仓库分发），**不要**把仓库目录手工复制到平台端点覆盖路由壳。
-
-若某平台确需脱离 magpie 手工安装（无 magpie 环境的机器），将 `ssh-device-connection/` 整个目录复制到该平台的发现目录下即可；核心区（`SKILL.md`、`references/contract.md`）**不修改任何字节**，平台差异由本目录下适配文件与 `agents/openai.yaml` 表达。手工安装的机器上会形成平台副本，与 magpie 单源机器的拓扑不同——此时跨机一致性需靠 `scripts/verify-consistency.py` 自查。
-
-> 本次交付**不提供**自动组装 / 安装脚本（用户裁决：单源核心 + 薄适配层，不写自动组装 / 安装脚本）。
-
-## 未知字段容忍度
-
-| 平台 | 未知 frontmatter 字段 / 未知文件 |
-|---|---|
-| codex / opencode / WorkBuddy / dsh | 忽略（无害） |
-| Claude Code | **分发路径（claude.ai 上传 / Skills API / `package_skill.py`）对未知字段硬报错** → 核心 frontmatter 严格收敛到规范子集 |

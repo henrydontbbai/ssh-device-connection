@@ -27,3 +27,5 @@ manifest*.json
 
 # Local snapshot artifacts.
 .snapshots/
+__pycache__/
+*.py[cod]

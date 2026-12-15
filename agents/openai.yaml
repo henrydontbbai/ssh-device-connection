@@ -1,6 +1,6 @@
 interface:
   display_name: "SSH Device Connection"
-  short_description: "跨平台复用、迁移和验证 SSH 设备连接环境"
-  default_prompt: "使用 $ssh-device-connection 导入、合并或导出 SSH 设备连接迁移包，并验证所有设备连接。"
+  short_description: "按设备别名选择 Tailscale 或局域网，验证连接并迁移 SSH 配置"
+  default_prompt: "使用 $ssh-device-connection 检查我指定的设备，先说明可用路径和身份依赖，再按我的要求验证或迁移。"
 policy:
   allow_implicit_invocation: true

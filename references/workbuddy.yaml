@@ -1,0 +1,9 @@
+# Only merge these additional frontmatter fields into a WorkBuddy distribution copy.
+description_zh: >-
+  按已登记的设备名选择 Tailscale 或局域网 SSH，验证登录并在 Windows、macOS、Linux 间迁移和合并连接配置。
+  支持新增设备及配置本机作为目标。迁移包不包含私钥。
+description_en: >-
+  Resolve named SSH devices, select Tailscale or LAN, verify logins and migrate
+  client profiles without private keys. Support device onboarding and target setup.
+compatibility: >-
+  OpenSSH client and Python 3.9 or later for the portable CLI. Tailscale is optional.

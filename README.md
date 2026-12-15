@@ -1,79 +1,63 @@
-# SSH Device Connection
+# SSH Device Connection 3.1
 
-一个**跨 agent 平台通用**的 SSH 设备连接与迁移技能（Skill）。
+用设备名找到已登记的 SSH 连接，按任务选择 Tailscale 或局域网。换电脑时，可以把选中设备的连接配置和已核验的主机信任记录带过去。新电脑独立取得登录授权。
 
-平台覆盖为**动态口径**：以本机 magpie `~/.config/magpie/library.json` 挂载的 agent 清单为准（截至 2026-12-01 实测 **15 个 agent**，取值来源与清单见 `SKILL.md §4.1`）；本仓库文档按已实测适配的平台（codex / opencode / Claude Code / WorkBuddy / DeepSeek Harness）维护能力矩阵。
+## 直接对 Agent 说
 
-结构为「**单源核心 + 平台薄适配层**」：技能内容只维护**一份**（magpie library 单源；各平台端点是 7 行路由壳，只做指路——见 `SKILL.md §4.0`），平台差异全部下沉到 `references/` 适配文件与 `agents/openai.yaml`。
+- 「连接 studio，看看任务进度。」普通会话优先走已登记的 Tailscale 地址。
+- 「把大文件传到 studio。」先验证可用的局域网路径，缺少 LAN 时照常使用 Tailscale。
+- 「只检查 studio 的 Tailscale 登录。」只走指定路径，失败也不换路。
+- 「检查新电脑能否连接 studio。」离线核对客户端准备情况，按要求验证登录。
+- 「给 studio 做一次文件读写验收。」用随机文件往返校验，清理完成才算通过。
+- 「我要换电脑，先只预览 studio 和 laptop 的 Tailscale 连接。」不联网，不生成文件。
 
-## 目标
+原有 `ssh studio` 和业务脚本保持原本的行为。上面的选择发生在调用 Skill 时。配置仍由当前系统用户的 OpenSSH 管理，多个 Agent 可以共享，不需要维护额外设备库。
 
-让一台已经配置好的 Agent 把自己的 SSH 工作环境迁移到另一台 macOS / Windows 设备。新设备安装技能并导入迁移包后，可继续复用原有设备别名、连接配置、私钥与主机信任记录，不需要逐台重新配置。
+## 六个入口
 
-## 它做什么
+在技能根目录运行。需要 Python 3.9+、OpenSSH 的 `ssh` 与 `ssh-keygen`。示例中的 `studio`、`laptop` 是虚构别名。macOS 和 Linux 可以使用 `python3`。
 
-- 识别用户指定的 SSH 设备，复用当前系统用户已有的 SSH 配置与凭据；
-- 在 macOS / Windows / Linux 之间导出、导入、合并 SSH 连接环境（`export` / `import` / `merge`）；
-- 新增单台设备（`add_device`），装公钥免密并验证；
-- 配置当前设备作为 SSH 目标（`configure_as_target`）；
-- 验证连接与远程读写能力（`verify` / `connect`）。
+在 Windows 上优先使用下面的入口。它能找到现有的 Python、Codex 或 DeepSeek 内置运行环境。后续示例中的 `python -B scripts/ssh_devices.py` 也可以替换成这个 PowerShell 入口。
 
-## 它不做什么
+```powershell
+pwsh.exe -NoProfile -File .\scripts\ssh_devices.ps1 doctor studio
+```
 
-- 不维护独立的设备清单 / inventory（SSH `Host` 别名即设备标识）；
-- 不替用户判断普通远程操作是否安全，不拦截用户明确要求的普通读写；
-- 不自动扫描网络，也不静默修改其他设备。
+```sh
+python -B scripts/ssh_devices.py doctor studio laptop
+python -B scripts/ssh_devices.py doctor studio --tailscale
+python -B scripts/ssh_devices.py plan studio laptop
+python -B scripts/ssh_devices.py verify studio --task transfer
+python -B scripts/ssh_devices.py export studio laptop --via ts
+python -B scripts/ssh_devices.py validate devices.zip
+python -B scripts/ssh_devices.py import devices.zip
+```
 
-## 支持的平台
+上例中只有 `verify` 联网，它对指定设备执行只读 `hostname`。有临时写入授权时，`verify studio --roundtrip` 可额外通过 SFTP 写入、回读和清理 64 KiB 的随机文件，返回 SHA-256 比对和清理结果。`--via ts` 或 `--via lan` 可单独验收一条路径。
 
-平台覆盖为**动态口径**：以本机 magpie `~/.config/magpie/library.json` 中 `skills[ssh-device-connection].agents` 的实际清单为准，本节**不写死数字**（口径与 `SKILL.md §4.1` 一致；最近一次实测快照见文首引言）。能力差异记录仅覆盖已实测适配的平台（codex / opencode / Claude Code / WorkBuddy / DeepSeek Harness，能力矩阵见 `SKILL.md §4.1`）；其余已挂载 agent 复用同一 library 单源，暂无独立能力差异记录。
+`export` 默认预览。`selectors` 会指出换机后哪些称呼仍能使用。指定新文件 `--output devices.zip` 才写包。`import` 默认预览，实际合并还需 `--apply --sha256` 和来自源电脑的可信摘要。完整步骤见 [迁移和选路说明](references/portable.md)。
 
-## 依赖
+## 换电脑时怎么选
 
-与 `SKILL.md` frontmatter `compatibility` 逐项对应：
+先在新电脑安装完整技能并取得 Tailscale 访问权。旧电脑用 `export ... --via ts` 只选 Tailscale 路径。新电脑导入后，用自己获准的 SSH 身份逐台验证。平时在固定局域网传大文件的设备，可以另外用 `--via lan` 增量补入。选择全部路径时省略 `--via`，先核对预览是否含历史地址或公网入口。
 
-- **OpenSSH 客户端**（`ssh` / `sftp` / `ssh-keygen`）：连接、传输与密钥操作；
-- **shell 执行能力**：本地 / 远程命令执行；无执行能力的平台进入只读降级模式（`SKILL.md §4.2`）；
-- **用户级 SSH 目录读写**（`~/.ssh` / `%USERPROFILE%\.ssh`）；
-- **paramiko（可选 fallback）**：密码认证路径在无 `sshpass` / `plink` 时使用，仅限隔离 venv。
+在同一电脑上换会话时，Agent 只要能加载此技能并使用同一份 OpenSSH 配置，就能重新解析这些设备。若平台没有自动调用，可以说「用 ssh-device-connection 检查 studio 的 SSH 登录」。无需复制上次的聊天记录。
 
-工具脚本额外依赖：`scripts/verify-consistency.py` 需 Python 3（纯标准库）；`scripts/validate_migration_package.sh` 需 POSIX `sh` 与 `unzip` / `zipinfo` / `ssh`。
+### 使用前要知道
 
-## 安装
+- Tailscale 是可选网络层。新电脑需要独立获得网络访问权。只有局域网或已有独立直连的设备也可以使用。
+- v2 ZIP 含设备地址、账号、身份文件名和公开主机密钥，**没有加密**。请私密传输，不提交或上传。包不含客户端私钥、密码、服务端授权文件或 Tailscale 登录状态。
+- 迁移只处理可证明语义的显式 OpenSSH 配置。复杂规则需要人工确认。v1 旧包只识别目录结构，不解压或自动执行。建议从原电脑重新生成 v2 包。
+- 认证失败、主机身份异常或远程执行结果不明时，停止该设备的动作。已发出的业务命令不自动重试。
 
-最短路径见 `references/install-paths.md`（逐平台发现目录、magpie 单源 / skill-router / 路由壳拓扑、手工安装说明）。要点：
+## 安装与维护
 
-- **magpie 机器**：平台端点是 **7 行路由壳 ≠ 真实内容**——**不要**把全文手工复制去覆盖平台端点的路由壳；更新技能 = 更新 library 单源（或经发布管线从仓库分发）。
-- **无 magpie 的机器**：把 `ssh-device-connection/` 整目录复制到该平台的发现目录即可（见 `references/install-paths.md`），核心区不修改任何字节；此时形成平台副本，跨机一致性靠 `scripts/verify-consistency.py` 自查。
+Magpie 只维护 library 单源，各 Agent 的路由壳保留。没有 Magpie 时，安装完整技能目录。不要把个人设备数据放进技能目录。详见 [安装路径](references/install-paths.md)、[平台调用](references/invocation-per-platform.md) 与 [执行边界](references/execution-boundaries.md)。
 
-## 安全边界
+| 检查 | 命令 |
+|---|---|
+| 当前工作区的契约、配套文件和敏感内容 | `python -B scripts/verify-consistency.py --source` |
+| 已安装位点、路由壳和 Magpie 单源 | `python -B scripts/verify-consistency.py` |
+| 模拟设备、选路、只读预览、导入、冲突和重复执行 | `python -B -m unittest discover -s tests -v` |
 
-- 迁移包默认文件名为 `ssh-device-migration.zip`，**可能包含私钥**（现状保持）；
-- 迁移包**必须**由用户自行通过安全渠道传输，**不得**提交到代码仓库、发布包或聊天文本；
-- 迁移包清单只列**文件名与指纹**，**绝不**含私钥内容；
-- 密码仅存于内存 / 会话，禁止落盘（见 RULE-09）。
-
-## 目录与文件
-
-- `SKILL.md`：运行时行为规范（■核心：契约 + 流程 + 规则 + 排错）。
-- `README.md`：本文件（人读入口）。
-- `references/contract.md`：调用契约 SSOT（触发 / 输入 / 输出 / 错误码）。
-- `references/troubleshooting.md`：症状索引 + TRAP 详情。
-- `references/install-paths.md`：安装路径映射（按实测重写，含 magpie 单源 / skill-router / 路由壳拓扑）。
-- `references/invocation-per-platform.md`：逐平台触发方式（适配层）。
-- `references/execution-boundaries.md`：逐平台沙箱 / 审批 / 超时边界（适配层）。
-- `scripts/verify-consistency.py`：跨平台一致性自查（漂移检测，Python 3 标准库）。
-- `scripts/validate_migration_package.sh`：迁移包完整性校验（校验 `ssh-device-migration.zip` 的非秘密结构；POSIX `sh`）。
-- `agents/openai.yaml`：Codex 专属适配层（其余平台忽略）。
-- `.gitignore`：忽略迁移包与凭据落盘产物。
-- `LICENSE`：MIT 许可证全文。
-
-> 安装方式见上「安装」一节（**路由壳 ≠ 真实内容**）。
-
-## 去哪看
-
-- 调用契约（触发 / 输入 / 输出 / 错误码）→ `SKILL.md §0` 或 `references/contract.md`。
-- 平台差异与适配 → `SKILL.md §4` 与 `references/` 下的适配文件。
-- 排错 → `SKILL.md §6` 或 `references/troubleshooting.md`。
-
-> 本 README 不含「当前状态 / 下一步」类会腐烂的叙述；版本与变更记录见 `SKILL.md §7.4`（单一事实源）。
+[技能入口](SKILL.md) · [Agent 契约](references/contract.md) · [故障排查](references/troubleshooting.md) · [版本记录](references/history.md) · [MIT 许可证](LICENSE)
